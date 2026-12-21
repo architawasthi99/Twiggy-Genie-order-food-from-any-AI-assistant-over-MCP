@@ -1,0 +1,98 @@
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+
+Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
+
+
+class UserRegister(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+    city: str = Field(min_length=1, max_length=120)
+    diet: Diet = "nonveg"
+    allergens: list[str] = Field(default_factory=list)
+    default_budget: float = Field(default=500, gt=0)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value):
+        value = value.strip().lower()
+
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+            raise ValueError("Enter a valid email address")
+
+        return value
+
+    @field_validator("city")
+    @classmethod
+    def clean_city(cls, value):
+        return value.strip()
+
+    @field_validator("allergens")
+    @classmethod
+    def clean_allergens(cls, values):
+        return list({
+            item.strip().lower()
+            for item in values
+            if item.strip()
+        })
+
+
+class UserLogin(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value):
+        return value.strip().lower()
+
+
+class UserProfileUpdate(BaseModel):
+    city: str | None = Field(default=None, min_length=1, max_length=120)
+    diet: Diet | None = None
+    allergens: list[str] | None = None
+    default_budget: float | None = Field(default=None, gt=0)
+
+    @field_validator("city")
+    @classmethod
+    def clean_city(cls, value):
+        return value.strip() if value is not None else value
+
+    @field_validator("allergens")
+    @classmethod
+    def clean_allergens(cls, values):
+        if values is None:
+            return values
+
+        return list({
+            item.strip().lower()
+            for item in values
+            if item.strip()
+        })
+
+
+class UserResponse(BaseModel):
+    id: int
+    email: str | None
+    city: str
+    diet: str
+    allergens: list[str]
+    default_budget: float
+
+    model_config = {"from_attributes": True}
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class AuthResponse(BaseModel):
+    message: str
+    user: UserResponse
+    access_token: str
+    token_type: str = "bearer"
