@@ -1,3 +1,4 @@
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -20,12 +21,12 @@ class CartItemResponse(BaseModel):
 
 
 class CartResponse(BaseModel):
-    id: int
+    id: int | None = None
     user_id: int
-    restaurant_id: int
-    restaurant_name: str
-    items: list[CartItemResponse]
-    total_items: int
-    subtotal: float
+    restaurant_id: int | None = None
+    restaurant_name: str = ""
+    items: list[CartItemResponse] = Field(default_factory=list)
+    total_items: int = 0
+    subtotal: float = 0.0
 
     model_config = ConfigDict(from_attributes=True)

@@ -1,11 +1,26 @@
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
 
 class Settings(BaseSettings):
     app_name: str = "Twiggy Genie API"
+
     database_url: str = "sqlite:///./twiggy_genie.db"
+
     jwt_secret: str = "dev-only-change-this-secret"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 1440
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Gemini AI configuration
+    gemini_api_key: str | None = None
+
+    # MCP server configuration
+    mcp_server_url: str = "http://127.0.0.1:8000/mcp"
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore"
+    )
+
 
 settings = Settings()

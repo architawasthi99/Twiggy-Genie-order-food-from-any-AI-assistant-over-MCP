@@ -1,4 +1,3 @@
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -7,6 +6,7 @@ from app.models.user import User
 from app.models.catalog import Restaurant, Dish
 from app.models.cart import Cart, CartItem
 from app.models.order import Order, OrderItem
+
 from app.schemas.order import (
     OrderResponse,
     OrderItemResponse,
@@ -14,6 +14,7 @@ from app.schemas.order import (
     OrderStatusResponse,
     CancelOrderResponse
 )
+
 from app.api.auth import get_current_user
 
 
@@ -85,7 +86,9 @@ def build_order_response(db: Session, order: Order):
         id=order.id,
         user_id=order.user_id,
         restaurant_id=order.restaurant_id,
-        restaurant_name=restaurant.name if restaurant else "Unknown Restaurant",
+        restaurant_name=(
+            restaurant.name if restaurant else "Unknown Restaurant"
+        ),
         status=order.status,
         items=[
             OrderItemResponse(
@@ -257,10 +260,6 @@ def place_order(
 
         return build_order_response(db, order)
 
-    except HTTPException:
-        db.rollback()
-        raise
-
     except Exception:
         db.rollback()
         raise
@@ -381,7 +380,6 @@ def simulate_order_status(
         db, order_id, current_user.id
     )
 
-    # Each API call advances the order by one stage.
     status_flow = {
         "PLACED": "ACCEPTED",
         "ACCEPTED": "PREPARING",
@@ -390,7 +388,6 @@ def simulate_order_status(
     }
 
     if order.status not in status_flow:
-
         raise HTTPException(
             status_code=400,
             detail=f"Cannot advance an order with status {order.status}."
@@ -398,13 +395,12 @@ def simulate_order_status(
 
     next_status = status_flow[order.status]
 
-    # Update estimated remaining delivery time.
     remaining_time = {
-    "ACCEPTED": 40,
-    "PREPARING": 25,
-    "OUT_FOR_DELIVERY": 10,
-    "DELIVERED": 0
-}
+        "ACCEPTED": 40,
+        "PREPARING": 25,
+        "OUT_FOR_DELIVERY": 10,
+        "DELIVERED": 0
+    }
 
     order.status = next_status
     order.estimated_delivery_minutes = remaining_time[next_status]
@@ -445,9 +441,15 @@ def cancel_order(
         db, order_id, current_user.id
     )
 
+    # Check whether the order is already cancelled.
+    if order.status == "CANCELLED":
+        raise HTTPException(
+            status_code=400,
+            detail="Order is already cancelled."
+        )
+
     # Cancellation is allowed only before food preparation.
     if order.status not in ["PLACED", "ACCEPTED"]:
-
         raise HTTPException(
             status_code=400,
             detail="Order cannot be cancelled after food preparation has started or delivery is completed."

@@ -1,0 +1,1098 @@
+
+import logging
+import re
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.auth import get_current_user
+from app.database import get_db
+from app.models.user import User
+from app.models.catalog import Restaurant, Dish
+from app.schemas.ai import AIChatRequest, AIChatResponse
+from app.services.ai_service import ai_service
+
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/api/ai",
+    tags=["AI Assistant"]
+)
+
+
+# --------------------------------------------------
+# ALLERGEN NORMALIZATION
+# --------------------------------------------------
+
+def normalize_allergens(allergens):
+    aliases = {
+        "milk": "dairy",
+        "dairy": "dairy",
+        "peanuts": "peanut",
+        "peanut": "peanut",
+        "soya": "soy",
+        "soy": "soy",
+        "eggs": "egg",
+        "egg": "egg",
+        "tree nuts": "tree_nut",
+        "tree_nut": "tree_nut",
+        "gluten": "gluten",
+        "shellfish": "shellfish"
+    }
+
+    normalized = set()
+
+    for allergen in allergens or []:
+        value = str(allergen).strip().lower()
+
+        if value:
+            normalized.add(aliases.get(value, value))
+
+    return normalized
+
+
+# --------------------------------------------------
+# DIETARY FILTERING
+# --------------------------------------------------
+
+def is_diet_allowed(diet, dish):
+    diet = str(diet or "").strip().lower()
+    veg_type = str(dish.veg_type or "").strip().lower()
+
+    if diet == "veg":
+        return veg_type == "veg"
+
+    if diet == "jain":
+        return veg_type == "veg" and dish.jain_friendly is True
+
+    if diet == "eggetarian":
+        return veg_type in ["veg", "egg"]
+
+    if diet == "nonveg":
+        return veg_type in ["veg", "egg", "nonveg"]
+
+    return False
+
+
+# --------------------------------------------------
+# FILTER SAFE DISHES
+# --------------------------------------------------
+
+def filter_safe_dishes(results, user_diet, user_allergens):
+    safe_dishes = []
+
+    # Normalize registered user allergens before comparison.
+    user_allergens = normalize_allergens(
+        user_allergens or set()
+    )
+
+    for dish, restaurant in results:
+
+        if not is_diet_allowed(user_diet, dish):
+            continue
+
+        # Missing allergen information is not sufficient
+        # for recommending a dish to a user with allergies.
+        if user_allergens and not dish.allergens:
+            continue
+
+        dish_allergens = normalize_allergens(
+            dish.allergens
+        )
+
+        if user_allergens.intersection(dish_allergens):
+            continue
+
+        safe_dishes.append({
+            "dish_id": dish.id,
+            "dish": dish.name,
+            "description": dish.description,
+            "price": float(dish.price),
+            "restaurant_id": restaurant.id,
+            "restaurant": restaurant.name,
+            "restaurant_rating": restaurant.rating,
+            "city": restaurant.city,
+            "cuisine": restaurant.cuisine,
+            "rating": dish.rating,
+            "jain_friendly": dish.jain_friendly,
+            "spice_level": dish.spice_level,
+            "prep_minutes": dish.prep_minutes,
+            "recorded_allergens": dish.allergens or [],
+            "allergen_info_available": bool(dish.allergens)
+        })
+
+    return safe_dishes
+
+
+# --------------------------------------------------
+# BASE DISH NORMALIZATION
+# --------------------------------------------------
+
+def normalize_dish_name(dish_name):
+    """
+    Treat serving-size and menu variants as the same
+    base dish.
+
+    Examples:
+    Veg Manchurian (Large) -> Veg Manchurian
+    Veg Manchurian (Regular) -> Veg Manchurian
+    Schezwan Fried Rice (Combo) -> Schezwan Fried Rice
+    """
+
+    variant_pattern = re.compile(
+        r"\s*\((combo|regular|large|medium|small|"
+        r"half|full|single|family|jumbo|special)\)\s*$",
+        re.IGNORECASE
+    )
+
+    return variant_pattern.sub(
+        "",
+        dish_name.strip()
+    ).strip().lower()
+
+
+# --------------------------------------------------
+# GEMINI RECOMMENDATION SELECTION
+# --------------------------------------------------
+
+def select_recommendations(candidates, message):
+    """
+    Gemini selects dish IDs only.
+
+    Python:
+    1. Removes duplicate base dishes per restaurant.
+    2. Prefers the highest-rated variant.
+    3. Prefers the cheaper variant when ratings are equal.
+    4. Validates every ID returned by Gemini.
+    5. Uses database records as the source of truth.
+    """
+
+    unique_candidates = {}
+
+    for item in candidates:
+
+        base_name = normalize_dish_name(
+            item["dish"]
+        )
+
+        key = (
+            item["restaurant_id"],
+            base_name
+        )
+
+        existing = unique_candidates.get(key)
+
+        if existing is None:
+            unique_candidates[key] = item
+            continue
+
+        current_rating = existing["rating"] or 0
+        new_rating = item["rating"] or 0
+
+        if new_rating > current_rating:
+            unique_candidates[key] = item
+
+        elif (
+            new_rating == current_rating
+            and item["price"] < existing["price"]
+        ):
+            unique_candidates[key] = item
+
+    ranked = sorted(
+        unique_candidates.values(),
+        key=lambda item: (
+            -(item["rating"] or 0),
+            item["price"]
+        )
+    )
+
+    selection_pool = ranked[:100]
+
+    candidate_ids = [
+        item["dish_id"]
+        for item in selection_pool
+    ]
+
+    if not candidate_ids:
+        return []
+
+    prompt = f"""
+You are selecting food recommendations for a food ordering application.
+
+USER REQUEST:
+{message}
+
+AVAILABLE DISH IDS:
+{candidate_ids}
+
+INSTRUCTIONS:
+
+1. Select up to five distinct dish IDs.
+2. Choose dishes that best match the user's request.
+3. Prefer variety in dish names and food types.
+4. Do not select multiple versions of the same base dish
+   from the same restaurant.
+5. Never select an ID outside the available list.
+
+Return comma-separated numbers only.
+
+Do not return prices, restaurant names, descriptions,
+Markdown, explanations or any other text.
+"""
+
+    try:
+        response = ai_service.generate_response(prompt)
+
+        selected_ids = [
+            int(value)
+            for value in re.findall(r"\d+", response)
+        ]
+
+        valid_ids = set(candidate_ids)
+
+        selected_ids = list(dict.fromkeys(
+            dish_id
+            for dish_id in selected_ids
+            if dish_id in valid_ids
+        ))[:5]
+
+        if len(selected_ids) >= 3:
+
+            selected_map = {
+                item["dish_id"]: item
+                for item in selection_pool
+            }
+
+            return [
+                selected_map[dish_id]
+                for dish_id in selected_ids
+            ]
+
+    except Exception:
+        logger.exception(
+            "Gemini recommendation selection failed."
+        )
+
+    # Deterministic fallback if Gemini fails.
+    return ranked[:5]
+
+
+# --------------------------------------------------
+# FULL-MENU BUDGET COMBINATION CALCULATION
+# --------------------------------------------------
+
+def calculate_budget_combination(dishes, budget):
+    """
+    Find the largest affordable combination from the
+    full filtered menu.
+
+    Rules:
+    1. All dishes must come from one restaurant.
+    2. Duplicate base dishes within a restaurant are removed.
+    3. Highest-rated variant is preferred.
+    4. Cheaper variant wins when ratings are equal.
+    5. Maximize the number of distinct dishes within budget.
+    6. Prefer higher spending when dish counts are equal.
+    7. Prefer the highest-rated restaurant when dish counts
+       and total spending are equal.
+
+    Uses dynamic programming instead of itertools.combinations.
+    All monetary calculations use integer paise.
+    """
+
+    restaurant_groups = {}
+
+    for dish in dishes:
+
+        restaurant_groups.setdefault(
+            dish["restaurant_id"],
+            []
+        ).append(dish)
+
+    budget_cents = int(round(budget * 100))
+
+    best_combination = []
+    best_total_cents = 0
+    best_restaurant_rating = -1
+
+    for restaurant_dishes in restaurant_groups.values():
+
+        restaurant_rating = (
+            restaurant_dishes[0].get("restaurant_rating") or 0
+        )
+
+        # Deduplicate serving-size variants.
+        unique_dishes = {}
+
+        for dish in restaurant_dishes:
+
+            base_name = normalize_dish_name(
+                dish["dish"]
+            )
+
+            existing = unique_dishes.get(base_name)
+
+            if existing is None:
+                unique_dishes[base_name] = dish
+                continue
+
+            current_rating = existing["rating"] or 0
+            new_rating = dish["rating"] or 0
+
+            if (
+                new_rating > current_rating
+                or (
+                    new_rating == current_rating
+                    and dish["price"] < existing["price"]
+                )
+            ):
+                unique_dishes[base_name] = dish
+
+        # Dynamic programming:
+        # spent amount in paise -> selected dishes.
+        dp = {
+            0: []
+        }
+
+        for dish in unique_dishes.values():
+
+            price_cents = int(
+                round(dish["price"] * 100)
+            )
+
+            if price_cents <= 0:
+                continue
+
+            if price_cents > budget_cents:
+                continue
+
+            previous_states = list(dp.items())
+
+            for spent, selected in previous_states:
+
+                new_spent = spent + price_cents
+
+                if new_spent > budget_cents:
+                    continue
+
+                new_selection = selected + [dish]
+
+                existing_selection = dp.get(new_spent)
+
+                if (
+                    existing_selection is None
+                    or len(new_selection) > len(existing_selection)
+                ):
+                    dp[new_spent] = new_selection
+
+        # Compare this restaurant's combinations
+        # against the best combination found so far.
+        for spent, selected in dp.items():
+
+            if not selected:
+                continue
+
+            selected_count = len(selected)
+            best_count = len(best_combination)
+
+            is_better = (
+                selected_count > best_count
+                or (
+                    selected_count == best_count
+                    and spent > best_total_cents
+                )
+                or (
+                    selected_count == best_count
+                    and spent == best_total_cents
+                    and restaurant_rating > best_restaurant_rating
+                )
+            )
+
+            if is_better:
+                best_combination = selected
+                best_total_cents = spent
+                best_restaurant_rating = restaurant_rating
+
+    return best_combination, best_total_cents / 100
+
+
+# --------------------------------------------------
+# FORMAT GENERAL AI RECOMMENDATIONS
+# --------------------------------------------------
+
+def format_recommendations(
+    dishes,
+    budget,
+    budget_dishes
+):
+    lines = [
+        f"Here are {len(dishes)} individual recommendations "
+        "from your available menu:\n"
+    ]
+
+    for index, dish in enumerate(dishes, start=1):
+
+        lines.append(
+            f"{index}. {dish['dish']} — "
+            f"{dish['restaurant']}"
+        )
+
+        lines.append(
+            f"   Price: ₹{dish['price']:.2f}"
+        )
+
+        lines.append(
+            f"   Cuisine: {dish['cuisine']}"
+        )
+
+        if dish["rating"] is not None:
+            lines.append(
+                f"   Rating: {dish['rating']} / 5"
+            )
+
+        if dish["prep_minutes"] is not None:
+            lines.append(
+                f"   Preparation time: "
+                f"{dish['prep_minutes']} minutes"
+            )
+
+        recorded = dish["recorded_allergens"]
+
+        lines.append(
+            "   Recorded allergens: "
+            + (
+                ", ".join(map(str, recorded))
+                if recorded
+                else "Not specified"
+            )
+        )
+
+        lines.append("")
+
+    combination, total = calculate_budget_combination(
+        budget_dishes,
+        budget
+    )
+
+    lines.append(
+        f"Your profile budget: ₹{budget:.2f}"
+    )
+
+    if combination:
+
+        lines.append(
+            "\nAffordable combination from the full filtered menu "
+            "(one restaurant):"
+        )
+
+        for dish in combination:
+
+            lines.append(
+                f"- {dish['dish']} "
+                f"from {dish['restaurant']}: "
+                f"₹{dish['price']:.2f}"
+            )
+
+        lines.append(
+            f"Combined total: ₹{total:.2f}"
+        )
+
+        lines.append(
+            f"Remaining budget: ₹{budget - total:.2f}"
+        )
+
+    else:
+
+        lines.append(
+            "\nNo combination from the full filtered menu "
+            "fits within your current budget."
+        )
+
+    lines.append(
+        "\nAllergen information is based on recorded "
+        "catalogue data only. It does not guarantee "
+        "allergen-free preparation or prevent "
+        "cross-contamination."
+    )
+
+    lines.append(
+        "\nWould you like to explore more recommendations?"
+    )
+
+    return "\n".join(lines)
+
+
+# --------------------------------------------------
+# INTENT DETECTION
+# --------------------------------------------------
+
+def detect_intent(message):
+    """
+    Identify the user's request before executing
+    the recommendation pipeline.
+    """
+
+    message = message.lower()
+
+    # Explicit allergen safety requests
+    if re.search(
+        r"allergen|allergy|allergies|"
+        r"avoid.*(peanut|milk|dairy|nut|gluten)|"
+        r"free from.*(allergen|peanut|milk|dairy)",
+        message
+    ):
+        return "allergen_check"
+
+    # Dietary preferences
+    if re.search(
+        r"preference|dietary|my diet|"
+        r"food restriction|vegetarian|vegan|jain",
+        message
+    ):
+        return "preferences"
+
+    # Budget optimization
+    if re.search(
+        r"budget|afford|maximum number|optimi[sz]e|"
+        r"within rs|within ₹|spend|cheapest|most dishes",
+        message
+    ):
+        return "budget"
+
+    # Highly rated dishes
+    if re.search(
+        r"highly rated|top rated|best rated|highest rated|"
+        r"rating|ratings",
+        message
+    ):
+        return "highly_rated"
+
+    return "recommendations"
+
+
+# --------------------------------------------------
+# FOOD PREFERENCES RESPONSE
+# --------------------------------------------------
+
+def format_preferences_response(
+    user,
+    safe_dishes,
+    budget,
+    user_city
+):
+
+    diet = user.diet or "Not specified"
+    registered_allergens = user.allergens or []
+
+    ranked_dishes = sorted(
+        safe_dishes,
+        key=lambda item: (
+            -(item["rating"] or 0),
+            -(item["restaurant_rating"] or 0)
+        )
+    )
+
+    lines = [
+        "Here are food recommendations based on your saved dietary preferences:\n",
+        f"Dietary preference: {diet}",
+        f"City: {user_city}",
+        f"Default food budget: ₹{budget:.2f}",
+        "",
+        "Dietary filtering:",
+        f"- Your {diet} preference was applied to the available menu.",
+        "- Dishes that did not match your dietary preference were excluded."
+    ]
+
+    if registered_allergens:
+        lines.extend([
+            "",
+            "Your registered allergens are also applied as additional catalogue filters:",
+            "- " + ", ".join(registered_allergens),
+            "- Dishes containing these recorded allergens were excluded.",
+            "- Dishes without allergen information were excluded."
+        ])
+    else:
+        lines.append(
+            "\nNo allergens are currently registered in your profile."
+        )
+
+    lines.append(
+        "\nRecommended dishes:"
+    )
+
+    for index, dish in enumerate(
+        ranked_dishes[:5],
+        start=1
+    ):
+
+        lines.append(
+            f"\n{index}. {dish['dish']} - {dish['restaurant']}"
+        )
+
+        lines.append(
+            f"   Price: ₹{dish['price']:.2f}"
+        )
+
+        if dish["rating"] is not None:
+            lines.append(
+                f"   Dish rating: {dish['rating']} / 5"
+            )
+
+        lines.append(
+            "   Recommendation reason: Matches your dietary "
+            "filter and passed the available catalogue allergen filters."
+        )
+
+    lines.append(
+        "\nImportant: These are catalogue-based filters, not a guarantee "
+        "that food is allergen-free. Confirm ingredients and preparation "
+        "practices directly with the restaurant."
+    )
+
+    return "\n".join(lines)
+
+
+# --------------------------------------------------
+# ALLERGEN-AWARE RESPONSE
+# --------------------------------------------------
+
+def format_allergen_check_response(
+    user,
+    safe_dishes,
+    budget
+):
+
+    registered_allergens = user.allergens or []
+    diet = user.diet or "Not specified"
+
+    ranked_dishes = sorted(
+        safe_dishes,
+        key=lambda item: (
+            -(item["rating"] or 0),
+            -(item["restaurant_rating"] or 0)
+        )
+    )
+
+    lines = [
+        "Here is your personalized allergen-aware food check:\n",
+        f"Dietary preference: {diet}",
+        (
+            "Registered allergens checked: "
+            + (
+                ", ".join(registered_allergens)
+                if registered_allergens
+                else "None registered"
+            )
+        ),
+        f"Default food budget: ₹{budget:.2f}",
+        "",
+        "How your dishes were filtered:",
+        "- Dishes conflicting with your dietary preference were excluded.",
+    ]
+
+    if registered_allergens:
+        lines.extend([
+            "- Dishes containing your registered allergens in the catalogue were excluded.",
+            "- Dishes with missing allergen information were excluded.",
+        ])
+    else:
+        lines.append(
+            "- No registered allergens were available to filter against."
+        )
+
+    lines.append(
+        "\nRecommendations passing the available catalogue filters:"
+    )
+
+    for index, dish in enumerate(
+        ranked_dishes[:5],
+        start=1
+    ):
+
+        lines.append(
+            f"\n{index}. {dish['dish']} - {dish['restaurant']}"
+        )
+
+        lines.append(
+            f"   Price: ₹{dish['price']:.2f}"
+        )
+
+        if dish["rating"] is not None:
+            lines.append(
+                f"   Dish rating: {dish['rating']} / 5"
+            )
+
+        recorded = dish.get("recorded_allergens")
+
+        if dish.get("allergen_info_available"):
+            lines.append(
+                "   Recorded allergens: "
+                + ", ".join(map(str, recorded))
+            )
+        else:
+            lines.append(
+                "   Recorded allergens: Not specified"
+            )
+
+        lines.append(
+            "   Filter result: Passed the available dietary "
+            "and recorded-allergen checks."
+        )
+
+    lines.append(
+        "\nIMPORTANT SAFETY NOTICE:"
+    )
+
+    lines.append(
+        "These dishes passed catalogue-based filtering only. "
+        "This does not establish that they are allergen-free. "
+        "Ingredients, preparation practices and cross-contamination "
+        "may not be fully recorded. Confirm directly with the "
+        "restaurant before ordering."
+    )
+
+    return "\n".join(lines)
+
+
+# --------------------------------------------------
+# BUDGET OPTIMIZATION RESPONSE
+# --------------------------------------------------
+
+def format_budget_response(safe_dishes, budget):
+
+    combination, total = calculate_budget_combination(
+        safe_dishes,
+        budget
+    )
+
+    lines = [
+        "Here is your full-menu budget optimization:",
+        f"\nYour available budget: ₹{budget:.2f}"
+    ]
+
+    if combination:
+
+        lines.append(
+            "\nBest affordable combination from one restaurant:"
+        )
+
+        for index, dish in enumerate(
+            combination,
+            start=1
+        ):
+
+            lines.append(
+                f"\n{index}. {dish['dish']} - "
+                f"{dish['restaurant']}"
+            )
+
+            lines.append(
+                f"   Price: ₹{dish['price']:.2f}"
+            )
+
+        lines.append(
+            f"\nTotal: ₹{total:.2f}"
+        )
+
+        lines.append(
+            f"Remaining budget: ₹{budget - total:.2f}"
+        )
+
+        lines.append(
+            f"Distinct dishes: {len(combination)}"
+        )
+
+    else:
+
+        lines.append(
+            "\nNo available combination fits within "
+            "your current budget."
+        )
+
+    lines.append(
+        "\nThe optimizer maximizes the number of distinct "
+        "dishes from one restaurant, then prefers the "
+        "highest affordable total."
+    )
+
+    return "\n".join(lines)
+
+
+# --------------------------------------------------
+# HIGHLY RATED DISHES RESPONSE
+# --------------------------------------------------
+
+def format_highly_rated_response(safe_dishes):
+
+    ranked_dishes = sorted(
+        safe_dishes,
+        key=lambda item: (
+            -(item["rating"] or 0),
+            -(item["restaurant_rating"] or 0),
+            item["price"]
+        )
+    )
+
+    selected = []
+    seen = set()
+
+    for dish in ranked_dishes:
+
+        key = (
+            dish["restaurant_id"],
+            normalize_dish_name(dish["dish"])
+        )
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+        selected.append(dish)
+
+        if len(selected) == 5:
+            break
+
+    lines = [
+        "Here are the highest-rated dishes matching "
+        "your dietary and allergen restrictions:\n"
+    ]
+
+    for index, dish in enumerate(
+        selected,
+        start=1
+    ):
+
+        lines.append(
+            f"{index}. {dish['dish']} - "
+            f"{dish['restaurant']}"
+        )
+
+        lines.append(
+            f"   Price: ₹{dish['price']:.2f}"
+        )
+
+        lines.append(
+            f"   Cuisine: {dish['cuisine']}"
+        )
+
+        if dish["rating"] is not None:
+            lines.append(
+                f"   Dish rating: {dish['rating']} / 5"
+            )
+
+        if dish["restaurant_rating"] is not None:
+            lines.append(
+                f"   Restaurant rating: "
+                f"{dish['restaurant_rating']} / 5"
+            )
+
+        lines.append("")
+
+    lines.append(
+        "Ranked by dish rating, followed by restaurant "
+        "rating and price. Only available dishes matching "
+        "your saved restrictions are included."
+    )
+
+    return "\n".join(lines)
+
+
+# --------------------------------------------------
+# AI CHAT ENDPOINT
+# --------------------------------------------------
+
+@router.post(
+    "/chat",
+    response_model=AIChatResponse
+)
+def chat_with_ai(
+    payload: AIChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    message = payload.message.strip()
+
+    if not message:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Message cannot be empty."
+        )
+
+    # STEP 1: IDENTIFY USER INTENT
+
+    intent = detect_intent(message)
+
+    # STEP 2: VALIDATE USER CITY
+
+    available_cities = db.scalars(
+        select(Restaurant.city)
+        .where(Restaurant.is_open.is_(True))
+        .distinct()
+    ).all()
+
+    available_cities = sorted({
+        city.strip()
+        for city in available_cities
+        if city and city.strip()
+    })
+
+    user_city = (
+        current_user.city or ""
+    ).strip()
+
+    if not user_city:
+
+        return AIChatResponse(
+            reply=(
+                "Your city isn't set in your profile yet. "
+                "Please update your city in My Profile."
+            )
+        )
+
+    city_exists = any(
+        city.lower() == user_city.lower()
+        for city in available_cities
+    )
+
+    if not city_exists:
+
+        return AIChatResponse(
+            reply=(
+                f"Twiggy Genie currently doesn't have "
+                f"restaurant availability in {user_city}. "
+                f"Supported cities: "
+                f"{', '.join(available_cities)}."
+            )
+        )
+
+    # STEP 3: APPLY DIETARY AND ALLERGEN RESTRICTIONS
+
+    user_allergens = normalize_allergens(
+        current_user.allergens
+    )
+
+    # STEP 4: FETCH AVAILABLE DISHES IN USER'S CITY
+
+    statement = (
+        select(Dish, Restaurant)
+        .join(
+            Restaurant,
+            Dish.restaurant_id == Restaurant.id
+        )
+        .where(
+            Dish.is_available.is_(True),
+            Restaurant.is_open.is_(True),
+            Restaurant.city.ilike(user_city)
+        )
+    )
+
+    results = db.execute(statement).all()
+
+    safe_dishes = filter_safe_dishes(
+        results=results,
+        user_diet=current_user.diet,
+        user_allergens=user_allergens
+    )
+
+    if not safe_dishes:
+
+        return AIChatResponse(
+            reply=(
+                "I couldn't find available dishes matching "
+                "your dietary preferences and recorded "
+                "allergen restrictions. You may need to "
+                "review your profile restrictions or try "
+                "again later."
+            )
+        )
+
+    # STEP 5: GET USER'S DEFAULT BUDGET
+
+    budget = max(
+        0.0,
+        float(current_user.default_budget or 0)
+    )
+
+    # STEP 6: HANDLE FOOD PREFERENCES
+
+    if intent == "preferences":
+
+        reply = format_preferences_response(
+            user=current_user,
+            safe_dishes=safe_dishes,
+            budget=budget,
+            user_city=user_city
+        )
+
+        return AIChatResponse(
+            reply=reply
+        )
+
+    # STEP 7: HANDLE EXPLICIT ALLERGEN CHECKS
+
+    if intent == "allergen_check":
+
+        reply = format_allergen_check_response(
+            user=current_user,
+            safe_dishes=safe_dishes,
+            budget=budget
+        )
+
+        return AIChatResponse(
+            reply=reply
+        )
+
+    # STEP 8: HANDLE BUDGET OPTIMIZATION
+
+    if intent == "budget":
+
+        reply = format_budget_response(
+            safe_dishes=safe_dishes,
+            budget=budget
+        )
+
+        return AIChatResponse(
+            reply=reply
+        )
+
+    # STEP 9: HANDLE HIGHLY RATED DISHES
+
+    if intent == "highly_rated":
+
+        reply = format_highly_rated_response(
+            safe_dishes=safe_dishes
+        )
+
+        return AIChatResponse(
+            reply=reply
+        )
+
+    # STEP 10: GENERAL AI RECOMMENDATIONS
+
+    recommendations = select_recommendations(
+        candidates=safe_dishes,
+        message=message
+    )
+
+    if not recommendations:
+
+        return AIChatResponse(
+            reply=(
+                "I couldn't find suitable recommendations "
+                "right now."
+            )
+        )
+
+    reply = format_recommendations(
+        dishes=recommendations,
+        budget=budget,
+        budget_dishes=safe_dishes
+    )
+
+    return AIChatResponse(
+        reply=reply
+    )

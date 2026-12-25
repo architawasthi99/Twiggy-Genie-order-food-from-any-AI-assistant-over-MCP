@@ -1,3 +1,4 @@
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -82,6 +83,23 @@ def build_cart_response(db: Session, cart: Cart):
 
 
 # --------------------------------------------------
+# HELPER: EMPTY CART RESPONSE
+# --------------------------------------------------
+
+def build_empty_cart_response(user_id: int):
+
+    return CartResponse(
+        id=None,
+        user_id=user_id,
+        restaurant_id=None,
+        restaurant_name="",
+        items=[],
+        total_items=0,
+        subtotal=0.0
+    )
+
+
+# --------------------------------------------------
 # HELPER: VALIDATE DIET AND ALLERGENS
 # --------------------------------------------------
 
@@ -142,6 +160,20 @@ def validate_dish_for_user(
 
 
 # --------------------------------------------------
+# HELPER: GET USER CART
+# --------------------------------------------------
+
+def get_user_cart(
+    db: Session,
+    user_id: int
+):
+
+    return db.query(Cart).filter(
+        Cart.user_id == user_id
+    ).first()
+
+
+# --------------------------------------------------
 # 1. ADD ITEM TO CART
 # --------------------------------------------------
 
@@ -172,6 +204,13 @@ def add_to_cart(
             detail="Dish is currently unavailable"
         )
 
+    # Validate quantity
+    if payload.quantity < 1 or payload.quantity > 50:
+        raise HTTPException(
+            status_code=400,
+            detail="Quantity must be between 1 and 50"
+        )
+
     # Find restaurant
     restaurant = db.query(Restaurant).filter(
         Restaurant.id == dish.restaurant_id
@@ -187,12 +226,28 @@ def add_to_cart(
     validate_dish_for_user(dish, current_user)
 
     # Find existing user cart
-    cart = db.query(Cart).filter(
-        Cart.user_id == current_user.id
-    ).first()
+    cart = get_user_cart(
+        db,
+        current_user.id
+    )
 
-    # Prevent mixing restaurants
+    # Remove stale empty cart
+    if cart:
+
+        existing_items_count = db.query(CartItem).filter(
+            CartItem.cart_id == cart.id
+        ).count()
+
+        if existing_items_count == 0:
+
+            db.delete(cart)
+            db.flush()
+
+            cart = None
+
+    # Prevent mixing restaurants only if cart has items
     if cart and cart.restaurant_id != dish.restaurant_id:
+
         raise HTTPException(
             status_code=400,
             detail=(
@@ -201,7 +256,7 @@ def add_to_cart(
             )
         )
 
-    # Create cart if it doesn't exist
+    # Create a new cart if required
     if not cart:
 
         cart = Cart(
@@ -261,15 +316,26 @@ def view_cart(
     current_user: User = Depends(get_current_user)
 ):
 
-    cart = db.query(Cart).filter(
-        Cart.user_id == current_user.id
-    ).first()
+    cart = get_user_cart(
+        db,
+        current_user.id
+    )
 
+    # Return empty cart instead of 404
     if not cart:
-        raise HTTPException(
-            status_code=404,
-            detail="Your cart is empty"
-        )
+        return build_empty_cart_response(current_user.id)
+
+    # Handle stale empty cart
+    item_count = db.query(CartItem).filter(
+        CartItem.cart_id == cart.id
+    ).count()
+
+    if item_count == 0:
+
+        db.delete(cart)
+        db.commit()
+
+        return build_empty_cart_response(current_user.id)
 
     return build_cart_response(db, cart)
 
@@ -289,9 +355,16 @@ def update_cart_item(
     current_user: User = Depends(get_current_user)
 ):
 
-    cart = db.query(Cart).filter(
-        Cart.user_id == current_user.id
-    ).first()
+    if payload.quantity < 1 or payload.quantity > 50:
+        raise HTTPException(
+            status_code=400,
+            detail="Quantity must be between 1 and 50"
+        )
+
+    cart = get_user_cart(
+        db,
+        current_user.id
+    )
 
     if not cart:
         raise HTTPException(
@@ -332,9 +405,10 @@ def remove_cart_item(
     current_user: User = Depends(get_current_user)
 ):
 
-    cart = db.query(Cart).filter(
-        Cart.user_id == current_user.id
-    ).first()
+    cart = get_user_cart(
+        db,
+        current_user.id
+    )
 
     if not cart:
         raise HTTPException(
@@ -360,7 +434,7 @@ def remove_cart_item(
         CartItem.cart_id == cart.id
     ).count()
 
-    # Delete cart if no items remain
+    # Delete cart when its last item is removed
     if remaining_items == 0:
 
         db.delete(cart)
@@ -386,9 +460,10 @@ def clear_cart(
     current_user: User = Depends(get_current_user)
 ):
 
-    cart = db.query(Cart).filter(
-        Cart.user_id == current_user.id
-    ).first()
+    cart = get_user_cart(
+        db,
+        current_user.id
+    )
 
     if not cart:
         return {
@@ -397,7 +472,7 @@ def clear_cart(
 
     db.query(CartItem).filter(
         CartItem.cart_id == cart.id
-    ).delete()
+    ).delete(synchronize_session=False)
 
     db.delete(cart)
     db.commit()

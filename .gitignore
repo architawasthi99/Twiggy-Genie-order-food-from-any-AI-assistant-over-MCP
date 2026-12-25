@@ -4,3 +4,10 @@ __pycache__/
 .pytest_cache/
 *.py[cod]
 *.db
+
+# Frontend dependencies and build output
+node_modules/
+dist/
+.vite/
+coverage/
+*.log

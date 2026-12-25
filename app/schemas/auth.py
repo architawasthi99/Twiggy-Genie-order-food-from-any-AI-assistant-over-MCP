@@ -31,6 +31,7 @@ class UserRegister(BaseModel):
     def clean_city(cls, value):
         return value.strip()
 
+
     @field_validator("allergens")
     @classmethod
     def clean_allergens(cls, values):
@@ -53,6 +54,7 @@ class UserLogin(BaseModel):
 
 class UserProfileUpdate(BaseModel):
     city: str | None = Field(default=None, min_length=1, max_length=120)
+    address: str | None = Field(default=None, min_length=1, max_length=500)
     diet: Diet | None = None
     allergens: list[str] | None = None
     default_budget: float | None = Field(default=None, gt=0)
@@ -60,6 +62,11 @@ class UserProfileUpdate(BaseModel):
     @field_validator("city")
     @classmethod
     def clean_city(cls, value):
+        return value.strip() if value is not None else value
+
+    @field_validator("address")
+    @classmethod
+    def clean_address(cls, value):
         return value.strip() if value is not None else value
 
     @field_validator("allergens")
@@ -79,6 +86,7 @@ class UserResponse(BaseModel):
     id: int
     email: str | None
     city: str
+    address: str
     diet: str
     allergens: list[str]
     default_budget: float
