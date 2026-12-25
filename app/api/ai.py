@@ -3,10 +3,14 @@ import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.auth import get_current_user
+from app.api.auth import (
+    get_current_user,
+    bearer_scheme
+)
 from app.database import get_db
 from app.models.user import User
 from app.models.catalog import Restaurant, Dish
@@ -83,7 +87,6 @@ def is_diet_allowed(diet, dish):
 def filter_safe_dishes(results, user_diet, user_allergens):
     safe_dishes = []
 
-    # Normalize registered user allergens before comparison.
     user_allergens = normalize_allergens(
         user_allergens or set()
     )
@@ -93,8 +96,6 @@ def filter_safe_dishes(results, user_diet, user_allergens):
         if not is_diet_allowed(user_diet, dish):
             continue
 
-        # Missing allergen information is not sufficient
-        # for recommending a dish to a user with allergies.
         if user_allergens and not dish.allergens:
             continue
 
@@ -134,11 +135,6 @@ def normalize_dish_name(dish_name):
     """
     Treat serving-size and menu variants as the same
     base dish.
-
-    Examples:
-    Veg Manchurian (Large) -> Veg Manchurian
-    Veg Manchurian (Regular) -> Veg Manchurian
-    Schezwan Fried Rice (Combo) -> Schezwan Fried Rice
     """
 
     variant_pattern = re.compile(
@@ -275,7 +271,6 @@ Markdown, explanations or any other text.
             "Gemini recommendation selection failed."
         )
 
-    # Deterministic fallback if Gemini fails.
     return ranked[:5]
 
 
@@ -323,7 +318,6 @@ def calculate_budget_combination(dishes, budget):
             restaurant_dishes[0].get("restaurant_rating") or 0
         )
 
-        # Deduplicate serving-size variants.
         unique_dishes = {}
 
         for dish in restaurant_dishes:
@@ -350,8 +344,6 @@ def calculate_budget_combination(dishes, budget):
             ):
                 unique_dishes[base_name] = dish
 
-        # Dynamic programming:
-        # spent amount in paise -> selected dishes.
         dp = {
             0: []
         }
@@ -387,8 +379,6 @@ def calculate_budget_combination(dishes, budget):
                 ):
                     dp[new_spent] = new_selection
 
-        # Compare this restaurant's combinations
-        # against the best combination found so far.
         for spent, selected in dp.items():
 
             if not selected:
@@ -536,7 +526,6 @@ def detect_intent(message):
 
     message = message.lower()
 
-    # Explicit allergen safety requests
     if re.search(
         r"allergen|allergy|allergies|"
         r"avoid.*(peanut|milk|dairy|nut|gluten)|"
@@ -545,7 +534,6 @@ def detect_intent(message):
     ):
         return "allergen_check"
 
-    # Dietary preferences
     if re.search(
         r"preference|dietary|my diet|"
         r"food restriction|vegetarian|vegan|jain",
@@ -553,7 +541,6 @@ def detect_intent(message):
     ):
         return "preferences"
 
-    # Budget optimization
     if re.search(
         r"budget|afford|maximum number|optimi[sz]e|"
         r"within rs|within ₹|spend|cheapest|most dishes",
@@ -561,7 +548,6 @@ def detect_intent(message):
     ):
         return "budget"
 
-    # Highly rated dishes
     if re.search(
         r"highly rated|top rated|best rated|highest rated|"
         r"rating|ratings",
@@ -900,6 +886,63 @@ def format_highly_rated_response(safe_dishes):
 
 
 # --------------------------------------------------
+# ORDERING-INTENT DETECTION
+# --------------------------------------------------
+
+def is_agent_request(message):
+    """
+    Identify restaurant, menu, cart and order operations
+    that should be handled by the MCP agent.
+
+    Also detects explicit quantity modification requests
+    even when the user does not mention the word cart.
+    """
+
+    message = message.lower()
+
+    # Existing restaurant and ordering operations.
+    if re.search(
+        r"\b("
+        r"restaurant|restaurants|"
+        r"menu|menus|"
+        r"cart|checkout|"
+        r"order|orders|"
+        r"delivery|"
+        r"track|tracking|"
+        r"cancel"
+        r")\b",
+        message
+    ):
+        return True
+
+    # Quantity modification action.
+    quantity_action = re.search(
+        r"\b("
+        r"change|update|set|"
+        r"increase|decrease|"
+        r"reduce|lower|raise|"
+        r"modify"
+        r")\b",
+        message
+    )
+
+    # Quantity-related reference.
+    quantity_reference = re.search(
+        r"\b("
+        r"quantity|qty|"
+        r"amount|"
+        r"number|"
+        r"portions"
+        r")\b",
+        message
+    )
+
+    return bool(
+        quantity_action and quantity_reference
+    )
+
+
+# --------------------------------------------------
 # AI CHAT ENDPOINT
 # --------------------------------------------------
 
@@ -907,8 +950,9 @@ def format_highly_rated_response(safe_dishes):
     "/chat",
     response_model=AIChatResponse
 )
-def chat_with_ai(
+async def chat_with_ai(
     payload: AIChatRequest,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -922,11 +966,46 @@ def chat_with_ai(
             detail="Message cannot be empty."
         )
 
-    # STEP 1: IDENTIFY USER INTENT
+    # STEP 1: ROUTE RESTAURANT AND ORDERING ACTIONS
+    # The MCP tools use the same JWT already verified by
+    # get_current_user. place_order is not exposed to Gemini.
+
+    if is_agent_request(message):
+
+        if credentials is None or not credentials.credentials:
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication token is required."
+            )
+
+        try:
+            reply = await ai_service.generate_agent_response(
+                message=message,
+                history=payload.history,
+                token=credentials.credentials
+            )
+
+            return AIChatResponse(reply=reply)
+
+        except Exception:
+            logger.exception(
+                "Gemini MCP agent request failed for user %s.",
+                current_user.id
+            )
+
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Twiggy Genie couldn't complete that request "
+                    "right now. Please try again."
+                )
+            )
+
+    # STEP 2: IDENTIFY EXISTING RECOMMENDATION INTENT
 
     intent = detect_intent(message)
 
-    # STEP 2: VALIDATE USER CITY
+    # STEP 3: VALIDATE USER CITY
 
     available_cities = db.scalars(
         select(Restaurant.city)
@@ -969,13 +1048,13 @@ def chat_with_ai(
             )
         )
 
-    # STEP 3: APPLY DIETARY AND ALLERGEN RESTRICTIONS
+    # STEP 4: APPLY DIETARY AND ALLERGEN RESTRICTIONS
 
     user_allergens = normalize_allergens(
         current_user.allergens
     )
 
-    # STEP 4: FETCH AVAILABLE DISHES IN USER'S CITY
+    # STEP 5: FETCH AVAILABLE DISHES IN USER'S CITY
 
     statement = (
         select(Dish, Restaurant)
@@ -1010,14 +1089,14 @@ def chat_with_ai(
             )
         )
 
-    # STEP 5: GET USER'S DEFAULT BUDGET
+    # STEP 6: GET USER'S DEFAULT BUDGET
 
     budget = max(
         0.0,
         float(current_user.default_budget or 0)
     )
 
-    # STEP 6: HANDLE FOOD PREFERENCES
+    # STEP 7: HANDLE FOOD PREFERENCES
 
     if intent == "preferences":
 
@@ -1032,7 +1111,7 @@ def chat_with_ai(
             reply=reply
         )
 
-    # STEP 7: HANDLE EXPLICIT ALLERGEN CHECKS
+    # STEP 8: HANDLE EXPLICIT ALLERGEN CHECKS
 
     if intent == "allergen_check":
 
@@ -1046,7 +1125,7 @@ def chat_with_ai(
             reply=reply
         )
 
-    # STEP 8: HANDLE BUDGET OPTIMIZATION
+    # STEP 9: HANDLE BUDGET OPTIMIZATION
 
     if intent == "budget":
 
@@ -1059,7 +1138,7 @@ def chat_with_ai(
             reply=reply
         )
 
-    # STEP 9: HANDLE HIGHLY RATED DISHES
+    # STEP 10: HANDLE HIGHLY RATED DISHES
 
     if intent == "highly_rated":
 
@@ -1071,7 +1150,7 @@ def chat_with_ai(
             reply=reply
         )
 
-    # STEP 10: GENERAL AI RECOMMENDATIONS
+    # STEP 11: GENERAL AI RECOMMENDATIONS
 
     recommendations = select_recommendations(
         candidates=safe_dishes,

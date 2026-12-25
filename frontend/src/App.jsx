@@ -289,8 +289,8 @@ function App() {
       setCart(data);
     } catch (err) {
       if (
-        err.message.toLowerCase().includes("cart") ||
-        err.message.toLowerCase().includes("not found")
+        (err.message || "").toLowerCase().includes("cart") ||
+        (err.message || "").toLowerCase().includes("not found")
       ) {
         setCart(null);
       } else {
@@ -378,6 +378,10 @@ function App() {
     try {
       // Send current message and previous conversation.
       const response = await chatWithAI(message, history);
+
+      // Automatically synchronize the cart with the backend.
+      // This ensures AI cart operations appear immediately in the UI.
+      await loadCart();
 
       setAiMessages((previous) => [
         ...previous,
@@ -1954,8 +1958,8 @@ function App() {
               <p className="ai-disclaimer">
                 AI-generated recommendations may not always be accurate.
                 Always verify allergen information with the restaurant.
-                Recommendations do not automatically modify your cart
-                or place orders.
+                You can ask Twiggy Genie to add dishes to or manage your cart.
+                Orders are placed only through the checkout action.
               </p>
             </div>
           </section>
