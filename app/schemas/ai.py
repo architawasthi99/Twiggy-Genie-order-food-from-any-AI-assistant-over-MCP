@@ -12,6 +12,8 @@ class AIChatMessage(BaseModel):
         max_length=2000
     )
 
+    selection_options: list[dict] | None = None
+
 
 class AIChatRequest(BaseModel):
     message: str = Field(
@@ -29,3 +31,4 @@ class AIChatRequest(BaseModel):
 
 class AIChatResponse(BaseModel):
     reply: str
+    selection_options: list[dict] | None = None

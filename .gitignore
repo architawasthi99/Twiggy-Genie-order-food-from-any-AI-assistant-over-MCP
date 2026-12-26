@@ -20,3 +20,4 @@ frontend/.env.*.local
 # Firebase private credentials
 firebase-service-account.json
 *firebase-adminsdk*.json
+frontend/.env.local.backup

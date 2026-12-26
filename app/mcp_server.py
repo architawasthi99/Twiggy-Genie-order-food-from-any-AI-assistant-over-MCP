@@ -1619,6 +1619,60 @@ def track_order(order_id: int) -> dict:
 
 
 # --------------------------------------------------
+# MCP TOOL 9: GET ORDER HISTORY
+# --------------------------------------------------
+
+@mcp.tool()
+def get_order_history(limit: int = 10) -> dict:
+    """
+    Retrieve recent orders belonging to the authenticated user.
+    Orders are returned newest first.
+    """
+
+    db = get_database_session()
+
+    try:
+        current_user = get_authenticated_user(db)
+
+        if limit < 1:
+            return {"error": "Limit must be at least 1."}
+
+        limit = min(limit, 20)
+
+        orders = (
+            db.query(Order, Restaurant.name)
+            .join(Restaurant, Restaurant.id == Order.restaurant_id)
+            .filter(Order.user_id == current_user.id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(limit)
+            .all()
+        )
+
+        return {
+            "total_returned": len(orders),
+            "orders": [
+                {
+                    "order_id": order.id,
+                    "restaurant": restaurant_name,
+                    "status": order.status,
+                    "subtotal": float(order.subtotal),
+                    "delivery_fee": float(order.delivery_fee),
+                    "total_amount": float(order.total_amount),
+                    "created_at": order.created_at.isoformat()
+                }
+                for order, restaurant_name in orders
+            ]
+        }
+
+    except Exception as e:
+        db.rollback()
+        return {"error": str(e)}
+
+    finally:
+        db.close()
+
+
+# --------------------------------------------------
 # MCP TOOL 9: CANCEL ORDER
 # --------------------------------------------------
 

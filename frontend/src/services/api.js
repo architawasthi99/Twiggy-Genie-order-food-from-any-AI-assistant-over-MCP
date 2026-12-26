@@ -163,10 +163,23 @@ export const clearCart = () => {
 // ORDER MANAGEMENT
 // --------------------------------------------------
 
-// Place order using the current cart
-export const placeOrder = () => {
-  return apiRequest("/api/orders/", {
+// Generate a secure order preview
+export const previewOrder = (deliveryAddress) => {
+  return apiRequest("/api/orders/preview", {
     method: "POST",
+    body: JSON.stringify({ delivery_address: deliveryAddress }),
+  });
+};
+
+// Confirm and place an order using its preview token
+export const confirmOrder = (confirmationId, additionalConsent = false) => {
+  return apiRequest("/api/orders/confirm", {
+    method: "POST",
+    body: JSON.stringify({
+      confirmation_id: confirmationId,
+      user_confirmed: true,
+      additional_consent: additionalConsent,
+    }),
   });
 };
 

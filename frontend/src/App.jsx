@@ -1,5 +1,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
 
 import {
   loginUser,
@@ -14,7 +15,8 @@ import {
   clearCart,
   getProfile,
   updateProfile,
-  placeOrder,
+  previewOrder,
+  confirmOrder,
   getOrders,
   trackOrder,
   cancelOrder,
@@ -165,6 +167,8 @@ function App() {
   const [orders, setOrders] = useState([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [orderPreview, setOrderPreview] = useState(null);
+  const [additionalConsent, setAdditionalConsent] = useState(false);
   const [lastOrder, setLastOrder] = useState(null);
   const [trackingInfo, setTrackingInfo] = useState(null);
   const [trackingOrderId, setTrackingOrderId] = useState(null);
@@ -520,7 +524,7 @@ function App() {
     recognition.lang = "en-IN";
     recognition.interimResults = false;
     recognition.continuous = continuous;
-    recognition.maxAlternatives = 1;
+    recognition.maxAlternatives = 3;
 
     recognition.onstart = () => {
       setIsListening(true);
@@ -529,7 +533,25 @@ function App() {
 
     recognition.onresult = (event) => {
       const result = event.results[event.results.length - 1];
-      const transcript = result?.[0]?.transcript?.trim();
+      const alternatives = Array.from(result || []).map(
+        (item) => item.transcript?.trim()
+      ).filter(Boolean);
+
+      let transcript = alternatives[0] || "";
+
+      const isCartCommand = /\\b(show|view|display|open|check|see)\\s+(my\\s+)?(cart|card)\\b/i.test(transcript);
+
+      if (isCartCommand) {
+        const cartAlternative = alternatives.find((text) =>
+          /\\b(show|view|display|open|check|see)\\s+(my\\s+)?cart\\b/i.test(text)
+        );
+
+        if (cartAlternative) {
+          transcript = cartAlternative;
+        } else {
+          transcript = transcript.replace(/\\bcard\\b/gi, "cart");
+        }
+      }
 
       if (transcript) {
         handleSendAIMessage(null, transcript);
@@ -1026,16 +1048,16 @@ function App() {
           ""
         ).trim();
 
-        const order = await handlePlaceOrder(
+        const result = await handlePlaceOrder(
           currentCart,
           verifiedAddress
         );
 
-        if (order) {
+        if (result?.preview) {
           voiceCheckoutStepRef.current = "idle";
           voiceCheckoutCartSignatureRef.current = "";
           sendVoiceAssistantMessage(
-            `Your order has been placed successfully. Your order number is ${order.id || order.order_id || "confirmed"}. Thank you for ordering with Twiggy Genie.`
+            "Your order preview is ready. Please review the items and total on screen, then tap Confirm Order to place your order."
           );
         } else {
           voiceCheckoutStepRef.current = "idle";
@@ -1121,7 +1143,11 @@ function App() {
           !item.isError &&
           (item.role === "user" || item.role === "assistant")
       )
-      .map(({ role, content }) => ({ role, content }));
+      .map(({ role, content, selection_options }) => ({
+        role,
+        content,
+        ...(selection_options ? { selection_options } : {}),
+      }));
 
     setAiMessages((previous) => [
       ...previous,
@@ -1157,7 +1183,11 @@ function App() {
 
       setAiMessages((previous) => [
         ...previous,
-        { role: "assistant", content: reply },
+        {
+          role: "assistant",
+          content: reply,
+          selection_options: response.selection_options || null,
+        },
       ]);
 
       if (cartChanged) {
@@ -1444,7 +1474,7 @@ function App() {
     }
   };
 
-  // PLACE ORDER
+  // GENERATE SECURE ORDER PREVIEW
   const handlePlaceOrder = async (
     currentCart = cart,
     addressOverride = deliveryAddress
@@ -1454,13 +1484,15 @@ function App() {
     const address = (addressOverride || "").trim();
 
     if (!address) {
-      setError("Please enter your delivery address before placing your order.");
+      setError("Please enter your delivery address before continuing.");
       return null;
     }
 
     setPlacingOrder(true);
     setError("");
     setNotice("");
+    setOrderPreview(null);
+    setAdditionalConsent(false);
 
     try {
       const savedProfile = await updateProfile({ address });
@@ -1477,9 +1509,44 @@ function App() {
         address: savedProfile.address || address,
       }));
 
-      const order = await placeOrder();
+      const preview = await previewOrder(savedProfile.address || address);
+
+      setOrderPreview(preview);
+      setNotice("Order preview ready. Review the details before confirming.");
+      return { preview };
+    } catch (err) {
+      setError(err.message);
+      return null;
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
+
+  // EXPLICITLY CONFIRM ORDER
+  const handleConfirmOrder = async () => {
+    if (placingOrder || !orderPreview?.confirmation_id) return;
+
+    if (
+      orderPreview.requires_additional_consent &&
+      !additionalConsent
+    ) {
+      setError("Please provide additional consent for orders above ?2,000.");
+      return;
+    }
+
+    setPlacingOrder(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const order = await confirmOrder(
+        orderPreview.confirmation_id,
+        additionalConsent
+      );
 
       setLastOrder(order);
+      setOrderPreview(null);
+      setAdditionalConsent(false);
       setCart(null);
       setTrackingInfo(null);
       setActiveTab("confirmation");
@@ -2349,19 +2416,110 @@ function App() {
                     is placed.
                   </p>
 
-                  <button
-                    type="button"
-                    className="primary-button checkout-button"
-                    onClick={handlePlaceOrder}
-                    disabled={
-                      placingOrder ||
-                      actionLoading ||
-                      !deliveryAddress.trim() ||
-                      profileLoading
-                    }
-                  >
-                    {placingOrder ? "Placing Order..." : "Place Order"}
-                  </button>
+                  {orderPreview && (
+                    <div className="order-preview-panel">
+                      <h3>Review Your Order</h3>
+
+                      <p>
+                        <strong>Restaurant:</strong>{" "}
+                        {orderPreview.restaurant}
+                      </p>
+
+                      <p>
+                        <strong>Delivery address:</strong>{" "}
+                        {orderPreview.delivery_address}
+                      </p>
+
+                      <h4>Items</h4>
+
+                      {orderPreview.items.map((item, index) => (
+                        <div
+                          className="summary-row"
+                          key={item.dish_id || index}
+                        >
+                          <span>
+                            {item.dish_name} ? {item.quantity}
+                          </span>
+                          <strong>{formatPrice(item.item_total)}</strong>
+                        </div>
+                      ))}
+
+                      <div className="summary-row">
+                        <span>Subtotal</span>
+                        <strong>{formatPrice(orderPreview.subtotal)}</strong>
+                      </div>
+
+                      <div className="summary-row">
+                        <span>Delivery fee</span>
+                        <strong>{formatPrice(orderPreview.delivery_fee)}</strong>
+                      </div>
+
+                      <div className="summary-total">
+                        <span>Final total</span>
+                        <strong>{formatPrice(orderPreview.total_amount)}</strong>
+                      </div>
+
+                      <p>
+                        Estimated delivery:{" "}
+                        {orderPreview.estimated_delivery_minutes} minutes
+                      </p>
+
+                      {orderPreview.requires_additional_consent && (
+                        <label className="consent-label">
+                          <input
+                            type="checkbox"
+                            checked={additionalConsent}
+                            onChange={(e) =>
+                              setAdditionalConsent(e.target.checked)
+                            }
+                          />
+                          I explicitly agree to this order total above ?2,000.
+                        </label>
+                      )}
+
+                      <button
+                        type="button"
+                        className="primary-button checkout-button"
+                        onClick={handleConfirmOrder}
+                        disabled={
+                          placingOrder ||
+                          (orderPreview.requires_additional_consent &&
+                            !additionalConsent)
+                        }
+                      >
+                        {placingOrder ? "Confirming..." : "Confirm Order"}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="save-address-button"
+                        onClick={() => {
+                          setOrderPreview(null);
+                          setAdditionalConsent(false);
+                          setNotice("");
+                        }}
+                        disabled={placingOrder}
+                      >
+                        Cancel Preview
+                      </button>
+                    </div>
+                  )}
+
+                  {!orderPreview && (
+                    <button
+                      type="button"
+                      className="primary-button checkout-button"
+                      onClick={handlePlaceOrder}
+                      disabled={
+                        placingOrder ||
+                        actionLoading ||
+                        !deliveryAddress.trim() ||
+                        profileLoading
+                      }
+                    >
+                      {placingOrder ? "Preparing Preview..." : "Place Order"}
+                    </button>
+                  )}
                 </aside>
               </div>
             )}
@@ -2876,7 +3034,13 @@ function App() {
                             : "Twiggy Genie"}
                         </span>
 
-                        <p>{message.content}</p>
+                        {message.role === "assistant" ? (
+                          <div className="ai-markdown-content">
+                            <ReactMarkdown>{message.content || ""}</ReactMarkdown>
+                          </div>
+                        ) : (
+                          <p>{message.content}</p>
+                        )}
 
                         {message.isError && (
                           <small>

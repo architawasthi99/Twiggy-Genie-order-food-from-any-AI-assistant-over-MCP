@@ -57,3 +57,82 @@ def test_ai_returns_message_when_no_dishes_match():
 
     finally:
         app.dependency_overrides.clear()
+from app.services.ai_service import ai_service
+
+def test_ai_cannot_execute_place_order():
+    import asyncio
+
+    result = asyncio.run(
+        ai_service.execute_tool(
+            token="test-token",
+            tool_name="place_order",
+            arguments={
+                "confirmation_id": "fake",
+                "user_confirmed": True
+            }
+        )
+    )
+
+    assert result == {
+        "error": "This tool is not permitted."
+    }
+def test_ai_rejects_invalid_tool_arguments():
+    import asyncio
+
+    result = asyncio.run(
+        ai_service.execute_tool(
+            token="test-token",
+            tool_name="view_cart",
+            arguments=None
+        )
+    )
+
+    assert result == {
+        "error": "Invalid tool arguments."
+    }
+from unittest.mock import AsyncMock, patch
+
+
+def test_ai_rejects_unknown_tool():
+    import asyncio
+
+    result = asyncio.run(
+        ai_service.execute_tool(
+            token="test-token",
+            tool_name="delete_everything",
+            arguments={}
+        )
+    )
+
+    assert result == {
+        "error": "This tool is not permitted."
+    }
+
+
+def test_ai_executes_allowed_tool_through_mcp():
+    import asyncio
+
+    mock_call = AsyncMock(
+        return_value={"items": [], "total": 0}
+    )
+
+    async def run_test():
+        with patch(
+            "app.services.ai_service.call_mcp_tool",
+            mock_call
+        ):
+            result = await ai_service.execute_tool(
+                token="test-token",
+                tool_name="view_cart",
+                arguments={}
+            )
+
+        assert result == {"items": [], "total": 0}
+
+        mock_call.assert_awaited_once_with(
+            token="test-token",
+            tool_name="view_cart",
+            arguments={}
+        )
+
+    asyncio.run(run_test())

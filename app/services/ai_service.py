@@ -32,6 +32,18 @@ Your responsibilities:
 
 IMPORTANT RULES:
 
+CURRENCY RULES:
+
+- Twiggy Genie operates in India. The currency is Indian Rupees (INR).
+- ALWAYS display prices using the ₹ symbol.
+- NEVER use $, USD, dollars, or any other foreign currency.
+- MCP tool prices are already denominated in INR.
+- NEVER convert, divide, multiply, or otherwise alter tool-returned prices.
+- Preserve the exact numeric price returned by MCP tools.
+- Format prices to two decimal places, for example ₹409.00.
+- Apply these rules to dish prices, cart previews, subtotals,
+  delivery fees, and order confirmations.
+
 - Always use available MCP tools for real restaurant,
   menu, cart and order information.
 - Never invent restaurant names, dishes, prices,
@@ -95,11 +107,29 @@ CART MANAGEMENT:
 - If multiple cart items have the same or similar names,
   ask the user to clarify which item they mean.
 
+ORDER HISTORY FORMATTING:
+
+- When displaying results from get_order_history, use clean Markdown.
+- Display each order heading exactly in this format:
+  **Order #<order_id> - <restaurant_name>**
+- Both the order ID and restaurant name MUST be bold.
+- Put each order's details underneath using separate bullet points:
+  - **Status:** <status>
+  - **Subtotal:** <subtotal>
+  - **Delivery Fee:** <delivery_fee>
+  - **Total:** <total_amount>
+  - **Date:** <created_at>
+- Leave a blank line before and after each order.
+- Insert a horizontal separator (---) between consecutive orders.
+- Do not combine multiple orders into one list item.
+- Preserve the exact values returned by the MCP tool.
+- Do not omit orders or invent order details.
+
 ORDER SECURITY:
 
 - You can generate an order preview using preview_order.
 - Show the complete order preview and total to the user.
-- Never claim that previewing an order places it.
+- Never claim that previewing an order places the order.
 - You cannot place orders yourself.
 - Never ask another tool to bypass order confirmation.
 - The user must explicitly confirm an order through
@@ -317,6 +347,7 @@ COMMUNICATION:
                     "required": ["dish_id"]
                 }
             ),
+
             types.FunctionDeclaration(
                 name="preview_order",
                 description=(
@@ -346,6 +377,24 @@ COMMUNICATION:
                         }
                     },
                     "required": ["order_id"]
+                }
+            ),
+
+            types.FunctionDeclaration(
+                name="get_order_history",
+                description=(
+                    "Retrieve the authenticated user's recent order history, "
+                    "newest orders first. Use this when the user asks for "
+                    "their previous, recent, or latest orders."
+                ),
+                parameters={
+                    "type": "OBJECT",
+                    "properties": {
+                        "limit": {
+                            "type": "INTEGER",
+                            "description": "Maximum number of recent orders (1 to 20)."
+                        }
+                    }
                 }
             ),
 
@@ -385,6 +434,7 @@ COMMUNICATION:
             "remove_from_cart",
             "preview_order",
             "track_order",
+            "get_order_history",
             "cancel_order"
         }
 
@@ -668,11 +718,11 @@ COMMUNICATION:
         return (
             f"{updated_dish['dish_name']} quantity successfully "
             f"updated to {updated_dish['quantity']}. "
-            f"Your updated cart subtotal is Ã¢â€šÂ¹{subtotal:.2f}."
+            f"Your updated cart subtotal is ₹{subtotal:.2f}."
         )
 
-
     def parse_cart_removal(self, message: str):
+
         patterns = [
             r"\b(?:remove|delete)\s+(?:the\s+)?(?P<dish>.+?)\s+from\s+(?:my\s+)?cart\b",
             r"\b(?:remove|delete)\s+(?:the\s+)?(?P<dish>.+?)\s+cart\b"
@@ -680,6 +730,7 @@ COMMUNICATION:
 
         for pattern in patterns:
             match = re.search(pattern, message, re.IGNORECASE)
+
             if match:
                 return re.sub(
                     r"\s+(?:item|dish)$",
@@ -691,6 +742,7 @@ COMMUNICATION:
         return None
 
     async def handle_cart_removal(self, message: str, token: str):
+
         dish_name = self.parse_cart_removal(message)
 
         if not dish_name:
@@ -776,12 +828,111 @@ COMMUNICATION:
 
         return (
             f"{dish.get('dish_name', dish_name)} was removed successfully. "
-            f"Your updated cart subtotal is ?{subtotal:.2f}."
+            f"Your updated cart subtotal is ₹{subtotal:.2f}."
         )
 
     # --------------------------------------------------
     # ASYNCHRONOUS GEMINI AGENT
     # --------------------------------------------------
+
+    async def handle_pending_dish_selection(
+        self,
+        message: str,
+        history: list,
+        token: str
+    ):
+        number_match = re.fullmatch(r"\s*(\d{1,2})\s*[.)]?\s*", message)
+        if not number_match:
+            return None
+
+        assistant_message = next(
+            (
+                item for item in reversed(history)
+                if item.role == "assistant"
+            ),
+            None
+        )
+
+        if assistant_message is None:
+            return None
+
+        options = assistant_message.selection_options or []
+        if not options:
+            return None
+
+        selected_number = int(number_match.group(1))
+        selected = next(
+            (
+                option for option in options
+                if int(option.get("number", -1)) == selected_number
+            ),
+            None
+        )
+
+        if selected is None:
+            return (
+                "That option number isn't present in the previous list. "
+                "Please choose one of the displayed options."
+            )
+
+        dish_id = selected.get("dish_id")
+        dish_name = selected.get("dish_name")
+        restaurant_name = selected.get("restaurant_name")
+
+        if dish_id is None or not dish_name or not restaurant_name:
+            return (
+                "I couldn't verify the selected dish details. "
+                "Nothing was added. Please search again."
+            )
+
+        requested_text = next(
+            (
+                item.content.strip()
+                for item in reversed(history)
+                if item.role == "user"
+            ),
+            ""
+        )
+
+        request_match = re.search(
+            r"^\\s*(?:please\\s+)?(?:add|order|buy|get|put|include)\\s+"
+            r"(?:(\\d+)\\s+)?(.+?)\\s*[.!?]*$",
+            requested_text,
+            re.IGNORECASE
+        )
+
+        quantity = int(request_match.group(1) or 1) if request_match else 1
+
+        if quantity < 1 or quantity > 50:
+            return "Quantity must be between 1 and 50."
+
+        result = await self.execute_tool(
+            token=token,
+            tool_name="add_to_cart",
+            arguments={
+                "dish_id": dish_id,
+                "quantity": quantity
+            }
+        )
+
+        if not isinstance(result, dict) or result.get("error"):
+            error_detail = (
+                result.get("error", "Unexpected MCP response.")
+                if isinstance(result, dict)
+                else f"Unexpected response type: {type(result).__name__}"
+            )
+            logging.error(
+                "Selected dish add_to_cart failed. dish_id=%s quantity=%s error=%s",
+                dish_id,
+                quantity,
+                error_detail
+            )
+            return f"I couldn't add the selected dish: {error_detail}"
+
+        return (
+            f"Added **{quantity} x {dish_name}** "
+            f"from **{restaurant_name}** to your cart."
+        )
 
     async def generate_agent_response(
         self,
@@ -797,6 +948,16 @@ COMMUNICATION:
             raise ValueError(
                 "Authentication token is required."
             )
+
+        # Resolve numbered dish selections deterministically before Gemini.
+        selection_response = await self.handle_pending_dish_selection(
+            message=message.strip(),
+            history=history,
+            token=token
+        )
+
+        if selection_response is not None:
+            return selection_response
 
         # Handle explicit cart removal requests directly.
         removal_response = await self.handle_cart_removal(
@@ -907,9 +1068,8 @@ COMMUNICATION:
                 )
 
                 logging.warning(
-                    "GEMINI TOOL CALL: %s | ARGS: %s",
-                    tool_name,
-                    arguments
+                    "GEMINI TOOL CALL: %s",
+                    tool_name
                 )
 
                 mutation_tools = {
@@ -935,9 +1095,8 @@ COMMUNICATION:
                         )
                     }
                     logging.warning(
-                        "BLOCKED DUPLICATE CART MUTATION: %s | %s",
-                        tool_name,
-                        arguments
+                        "BLOCKED DUPLICATE CART MUTATION: %s",
+                        tool_name
                     )
                 else:
                     result = await self.execute_tool(
@@ -953,7 +1112,61 @@ COMMUNICATION:
                     ):
                         successful_cart_mutations.add(mutation_key)
 
-                logging.warning("GEMINI TOOL RESULT: %s | %s", tool_name, result)
+                # Preserve exact dish IDs from the original search response.
+                if (
+                    tool_name == "search_dishes"
+                    and re.match(
+                        r"^\s*(?:please\s+)?(?:add|order|buy|get|put|include)\b",
+                        message,
+                        re.IGNORECASE
+                    )
+                    and isinstance(result, dict)
+                    and not result.get("error")
+                ):
+                    dishes = result.get("dishes", [])
+                    valid_dishes = [
+                        dish for dish in dishes
+                        if isinstance(dish, dict)
+                        and dish.get("dish_id") is not None
+                        and dish.get("dish_name")
+                        and dish.get("restaurant_name")
+                    ]
+
+                    if len(valid_dishes) > 1:
+                        selection_options = [
+                            {
+                                "number": index,
+                                "dish_id": dish["dish_id"],
+                                "dish_name": str(dish["dish_name"]),
+                                "restaurant_name": str(dish["restaurant_name"]),
+                "price": float(dish["price"])
+                            }
+                            for index, dish in enumerate(valid_dishes, start=1)
+                        ]
+
+                        option_lines = [
+                            (
+                                f"{option['number']}. "
+                                f"**{option['dish_name']}** at "
+                                f"**{option['restaurant_name']}** "
+                f" - Rs. {option['price']:.2f}"
+                            )
+                            for option in selection_options
+                        ]
+
+                        return {
+                            "reply": (
+                                "I found multiple matching dishes:\n"
+                                + "\n".join(option_lines)
+                                + "\n\nWhich one would you like? "
+                                "Reply with the option number."
+                            ),
+                            "selection_options": selection_options
+                        }
+
+                logging.warning("GEMINI TOOL EXECUTED: %s | STATUS: %s",
+                    tool_name,
+                    "error" if isinstance(result, dict) and result.get("error") else "success")
 
                 function_responses.append(
                     types.Part.from_function_response(

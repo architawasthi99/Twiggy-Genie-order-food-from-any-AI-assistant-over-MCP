@@ -1150,6 +1150,9 @@ async def chat_with_ai(
                 token=credentials.credentials
             )
 
+            if isinstance(reply, dict):
+                return AIChatResponse(**reply)
+
             return AIChatResponse(reply=reply)
 
         except Exception:
