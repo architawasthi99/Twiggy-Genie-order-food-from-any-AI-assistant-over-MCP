@@ -11,12 +11,14 @@ from app.models.user import User
 from app.schemas.auth import (
     UserRegister,
     UserLogin,
+    FirebaseLogin,
     UserProfileUpdate,
     UserResponse,
     AuthResponse,
 )
 from app.services.security import hash_password, verify_password
 from app.services.tokens import create_access_token, decode_access_token
+from app.services.firebase_auth import verify_firebase_id_token
 
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
@@ -124,6 +126,91 @@ def login_user(
 
     return AuthResponse(
         message="Login successful",
+        user=user,
+        access_token=token
+    )
+
+
+
+
+@router.post("/firebase", response_model=AuthResponse)
+def firebase_login(
+    payload: FirebaseLogin,
+    db: Session = Depends(get_db)
+):
+    try:
+        claims = verify_firebase_id_token(payload.id_token)
+    except RuntimeError:
+        raise HTTPException(
+            status_code=503,
+            detail="Phone authentication is not configured on the server."
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=401,
+            detail="Phone verification failed. Please try again."
+        )
+
+    firebase_uid = claims.get("uid")
+    phone_number = claims.get("phone_number")
+
+    if not firebase_uid or not phone_number:
+        raise HTTPException(
+            status_code=401,
+            detail="A verified phone number is required."
+        )
+
+    user = db.scalar(
+        select(User).where(User.firebase_uid == firebase_uid)
+    )
+
+    if user is None:
+        user = db.scalar(
+            select(User).where(User.phone_number == phone_number)
+        )
+
+        if user is not None and user.firebase_uid not in (None, firebase_uid):
+            raise HTTPException(
+                status_code=409,
+                detail="This phone number is linked to another account."
+            )
+
+        if user is None:
+            user = User(
+                phone_number=phone_number,
+                firebase_uid=firebase_uid
+            )
+            db.add(user)
+        else:
+            user.firebase_uid = firebase_uid
+
+    elif user.phone_number != phone_number:
+        existing_phone_user = db.scalar(
+            select(User).where(User.phone_number == phone_number)
+        )
+
+        if existing_phone_user is not None and existing_phone_user.id != user.id:
+            raise HTTPException(
+                status_code=409,
+                detail="This phone number is linked to another account."
+            )
+
+        user.phone_number = phone_number
+
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This phone number is already registered."
+        )
+
+    token = create_access_token(user.id)
+
+    return AuthResponse(
+        message="Phone login successful",
         user=user,
         access_token=token
     )

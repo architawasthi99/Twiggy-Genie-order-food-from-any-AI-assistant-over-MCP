@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 1440
 
+    # Firebase phone authentication
+    firebase_credentials_path: str | None = None
+
     # Gemini AI configuration
     gemini_api_key: str | None = None
 

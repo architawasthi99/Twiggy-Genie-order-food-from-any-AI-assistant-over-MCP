@@ -10,3 +10,6 @@ pytest>=8,<9
 httpx>=0.27,<1
 mcp[cli]>=1.26,<2
 google-genai>=3.12,<4
+
+# Firebase phone authentication
+firebase-admin>=7.8,<8

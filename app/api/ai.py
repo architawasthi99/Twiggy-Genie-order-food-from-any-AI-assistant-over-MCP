@@ -412,11 +412,7 @@ def calculate_budget_combination(dishes, budget):
 # FORMAT GENERAL AI RECOMMENDATIONS
 # --------------------------------------------------
 
-def format_recommendations(
-    dishes,
-    budget,
-    budget_dishes
-):
+def format_recommendations(dishes):
     lines = [
         f"Here are {len(dishes)} individual recommendations "
         "from your available menu:\n"
@@ -461,45 +457,6 @@ def format_recommendations(
 
         lines.append("")
 
-    combination, total = calculate_budget_combination(
-        budget_dishes,
-        budget
-    )
-
-    lines.append(
-        f"Your profile budget: ₹{budget:.2f}"
-    )
-
-    if combination:
-
-        lines.append(
-            "\nAffordable combination from the full filtered menu "
-            "(one restaurant):"
-        )
-
-        for dish in combination:
-
-            lines.append(
-                f"- {dish['dish']} "
-                f"from {dish['restaurant']}: "
-                f"₹{dish['price']:.2f}"
-            )
-
-        lines.append(
-            f"Combined total: ₹{total:.2f}"
-        )
-
-        lines.append(
-            f"Remaining budget: ₹{budget - total:.2f}"
-        )
-
-    else:
-
-        lines.append(
-            "\nNo combination from the full filtered menu "
-            "fits within your current budget."
-        )
-
     lines.append(
         "\nAllergen information is based on recorded "
         "catalogue data only. It does not guarantee "
@@ -512,6 +469,95 @@ def format_recommendations(
     )
 
     return "\n".join(lines)
+
+
+def is_simple_acknowledgement(message):
+    """
+    Detect short conversational acknowledgements that
+    should not trigger another recommendation cycle.
+    """
+
+    normalized = re.sub(
+        r"[^a-z0-9\s]",
+        "",
+        message.lower()
+    ).strip()
+
+    acknowledgements = {
+        "ok", "okay", "ok good", "okay good",
+        "good", "great", "thanks", "thank you",
+        "got it", "understood", "perfect",
+        "nice", "cool", "alright", "all right",
+        "sounds good", "fine", "noted"
+    }
+
+    return normalized in acknowledgements
+
+
+def extract_price_constraints(message):
+    """
+    Extract explicit minimum and maximum dish prices.
+
+    Strict:
+      above / over / more than
+      below / under / less than
+
+    Inclusive:
+      at least / minimum / from
+      at most / up to / maximum
+    """
+
+    text = message.lower().replace(",", "")
+
+    amount = r"(?:\u20b9|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)"
+
+    minimum = None
+    maximum = None
+    minimum_inclusive = False
+    maximum_inclusive = False
+
+    range_match = re.search(
+        r"\bbetween\s+" + amount + r"\s+and\s+" + amount,
+        text
+    )
+
+    if range_match:
+        minimum = float(range_match.group(1))
+        maximum = float(range_match.group(2))
+        minimum_inclusive = True
+        maximum_inclusive = True
+
+    else:
+        min_match = re.search(
+            r"\b(?:above|over|more than|greater than|"
+            r"at least|minimum|min(?:imum)? of|from)\s+" + amount,
+            text
+        )
+
+        max_match = re.search(
+            r"\b(?:below|under|less than|fewer than|"
+            r"at most|up to|maximum|max(?:imum)? of)\s+" + amount,
+            text
+        )
+
+        if min_match:
+            minimum = float(min_match.group(1))
+            minimum_inclusive = min_match.group(0).lower().startswith(
+                ("at least", "minimum", "min", "from")
+            )
+
+        if max_match:
+            maximum = float(max_match.group(1))
+            maximum_inclusive = max_match.group(0).lower().startswith(
+                ("at most", "up to", "maximum", "max")
+            )
+
+    return {
+        "minimum": minimum,
+        "maximum": maximum,
+        "minimum_inclusive": minimum_inclusive,
+        "maximum_inclusive": maximum_inclusive
+    }
 
 
 # --------------------------------------------------
@@ -540,6 +586,12 @@ def detect_intent(message):
         message
     ):
         return "preferences"
+
+    if (
+        extract_price_constraints(message)["minimum"] is not None
+        or extract_price_constraints(message)["maximum"] is not None
+    ):
+        return "budget"
 
     if re.search(
         r"budget|afford|maximum number|optimi[sz]e|"
@@ -893,12 +945,44 @@ def is_agent_request(message):
     """
     Identify restaurant, menu, cart and order operations
     that should be handled by the MCP agent.
-
-    Also detects explicit quantity modification requests
-    even when the user does not mention the word cart.
     """
 
-    message = message.lower()
+    message = message.lower().strip()
+
+    # Explicit requests to add or order a named dish.
+    add_action = re.search(
+        r"\b(add|order|buy|get|put|include)\b",
+        message
+    )
+
+    add_destination = re.search(
+        r"\b(cart|basket|order|to my cart|in my cart)\b",
+        message
+    )
+
+    # Examples: "Add 1 Masala Dosa", "I want 2 Paneer Rolls".
+    direct_add = re.search(
+        r"^\s*(?:please\s+)?"
+        r"(?:add|order|buy|get)\s+"
+        r"(?:\d+\s+)?"
+        r".{2,}",
+        message
+    )
+
+    want_dish = re.search(
+        r"\b(i want|i need|give me|i would like|"
+        r"can i get|could i get)\s+"
+        r"(?:\d+\s+)?"
+        r".{2,}",
+        message
+    )
+
+    if (
+        (add_action and add_destination)
+        or direct_add
+        or want_dish
+    ):
+        return True
 
     # Existing restaurant and ordering operations.
     if re.search(
@@ -926,7 +1010,6 @@ def is_agent_request(message):
         message
     )
 
-    # Quantity-related reference.
     quantity_reference = re.search(
         r"\b("
         r"quantity|qty|"
@@ -937,8 +1020,85 @@ def is_agent_request(message):
         message
     )
 
-    return bool(
-        quantity_action and quantity_reference
+    return bool(quantity_action and quantity_reference)
+
+
+def is_pending_cart_confirmation(message, history):
+    """Route confirmations to MCP when cart confirmation is pending."""
+
+    normalized = re.sub(
+        r"[^a-z0-9\s]",
+        "",
+        message.lower()
+    ).strip()
+
+    confirmations = {
+        "yes", "yes please", "yeah", "yep",
+        "sure", "okay", "ok", "confirm",
+        "clear it", "clear my cart",
+        "yes clear", "yes clear it",
+        "go ahead", "do it"
+    }
+
+    if normalized not in confirmations:
+        return False
+
+    last_assistant_message = next(
+        (
+            item.content.lower()
+            for item in reversed(history)
+            if item.role == "assistant"
+        ),
+        ""
+    )
+
+    pending_phrases = (
+        "would you like me to clear your cart",
+        "would you like to clear your cart",
+        "clear your cart so i can add",
+        "clear your cart so you can add",
+        "items from another restaurant",
+        "cart already contains items from a different restaurant",
+        "clear my cart"
+    )
+
+    return any(
+        phrase in last_assistant_message
+        for phrase in pending_phrases
+    )
+
+
+def is_pending_dish_selection(message, history):
+    """
+    Route numeric replies to the MCP agent only when the
+    previous assistant message explicitly requested an option.
+    """
+
+    if not re.fullmatch(r"\s*\d{1,2}\s*[.)]?\s*", message):
+        return False
+
+    last_assistant_message = next(
+        (
+            item.content.lower()
+            for item in reversed(history)
+            if item.role == "assistant"
+        ),
+        ""
+    )
+
+    selection_phrases = (
+        "which one would you like",
+        "option number",
+        "which option",
+        "preferred restaurant",
+        "preferred option",
+        "please let me know your preferred",
+        "choose one"
+    )
+
+    return any(
+        phrase in last_assistant_message
+        for phrase in selection_phrases
     )
 
 
@@ -959,6 +1119,11 @@ async def chat_with_ai(
 
     message = payload.message.strip()
 
+    if is_simple_acknowledgement(message) and not is_pending_cart_confirmation(message, payload.history):
+        return AIChatResponse(
+            reply="You're welcome! Let me know whenever you'd like more food recommendations or help with your order."
+        )
+
     if not message:
 
         raise HTTPException(
@@ -970,7 +1135,7 @@ async def chat_with_ai(
     # The MCP tools use the same JWT already verified by
     # get_current_user. place_order is not exposed to Gemini.
 
-    if is_agent_request(message):
+    if (is_agent_request(message) or is_pending_dish_selection(message, payload.history) or is_pending_cart_confirmation(message, payload.history)):
 
         if credentials is None or not credentials.credentials:
             raise HTTPException(
@@ -1077,6 +1242,58 @@ async def chat_with_ai(
         user_allergens=user_allergens
     )
 
+    # STEP 5A: APPLY EXPLICIT USER PRICE CONSTRAINTS
+
+    price_constraints = extract_price_constraints(message)
+
+    has_price_constraint = (
+        price_constraints["minimum"] is not None
+        or price_constraints["maximum"] is not None
+    )
+
+    if has_price_constraint:
+        safe_dishes = [
+            dish for dish in safe_dishes
+            if (
+                price_constraints["minimum"] is None
+                or (
+                    dish["price"] >= price_constraints["minimum"]
+                    if price_constraints["minimum_inclusive"]
+                    else dish["price"] > price_constraints["minimum"]
+                )
+            )
+            and (
+                price_constraints["maximum"] is None
+                or (
+                    dish["price"] <= price_constraints["maximum"]
+                    if price_constraints["maximum_inclusive"]
+                    else dish["price"] < price_constraints["maximum"]
+                )
+            )
+        ]
+
+        if not safe_dishes:
+            minimum = price_constraints["minimum"]
+            maximum = price_constraints["maximum"]
+
+            if minimum is not None and maximum is not None:
+                requested_range = f"\u20b9{minimum:g} to \u20b9{maximum:g}"
+            elif minimum is not None:
+                operator = ">=" if price_constraints["minimum_inclusive"] else ">"
+                requested_range = f"{operator} \u20b9{minimum:g}"
+            else:
+                operator = "<=" if price_constraints["maximum_inclusive"] else "<"
+                requested_range = f"{operator} \u20b9{maximum:g}"
+
+            return AIChatResponse(
+                reply=(
+                    f"I couldn't find any available dishes priced "
+                    f"{requested_range} that also match your saved "
+                    f"dietary preferences and allergen filters. "
+                    "I haven't substituted cheaper dishes."
+                )
+            )
+
     if not safe_dishes:
 
         return AIChatResponse(
@@ -1127,7 +1344,7 @@ async def chat_with_ai(
 
     # STEP 9: HANDLE BUDGET OPTIMIZATION
 
-    if intent == "budget":
+    if intent == "budget" and not has_price_constraint:
 
         reply = format_budget_response(
             safe_dishes=safe_dishes,
@@ -1167,9 +1384,7 @@ async def chat_with_ai(
         )
 
     reply = format_recommendations(
-        dishes=recommendations,
-        budget=budget,
-        budget_dishes=safe_dishes
+        dishes=recommendations
     )
 
     return AIChatResponse(

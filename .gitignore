@@ -11,3 +11,12 @@ dist/
 .vite/
 coverage/
 *.log
+
+# Frontend environment variables
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+
+# Firebase private credentials
+firebase-service-account.json
+*firebase-adminsdk*.json

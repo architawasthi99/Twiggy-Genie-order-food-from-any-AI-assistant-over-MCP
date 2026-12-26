@@ -57,6 +57,18 @@ export const loginUser = async (email, password) => {
   return data;
 };
 
+export const loginWithPhone = async (firebaseIdToken) => {
+  const data = await apiRequest("/api/auth/firebase", {
+    method: "POST",
+    body: JSON.stringify({ id_token: firebaseIdToken }),
+  });
+
+  localStorage.setItem("access_token", data.access_token);
+  localStorage.setItem("user", JSON.stringify(data.user));
+
+  return data;
+};
+
 export const getStoredUser = () => {
   try {
     const user = localStorage.getItem("user");

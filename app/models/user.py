@@ -27,6 +27,20 @@ class User(Base):
         nullable=True
     )
 
+    phone_number: Mapped[str | None] = mapped_column(
+        String(20),
+        unique=True,
+        nullable=True,
+        index=True
+    )
+
+    firebase_uid: Mapped[str | None] = mapped_column(
+        String(128),
+        unique=True,
+        nullable=True,
+        index=True
+    )
+
     city: Mapped[str] = mapped_column(
         String(120),
         default=""

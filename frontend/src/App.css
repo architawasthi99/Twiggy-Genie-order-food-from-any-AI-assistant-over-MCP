@@ -1962,3 +1962,180 @@ button:disabled {
     width: 100%;
   }
 }
+
+
+/* VOICE ASSISTANT CONTROLS */
+.ai-chat-form .ai-voice-button {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 58px;
+  padding: 12px 13px;
+  border: 1px solid #dedede;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #333333;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.ai-chat-form .ai-voice-button:hover {
+  border-color: #d0c200;
+  background: #fffdeb;
+}
+
+.ai-chat-form .ai-voice-button.active {
+  border-color: #d0c200;
+  background: #fff9bf;
+  color: #333333;
+}
+
+.ai-chat-form .ai-voice-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ai-voice-status {
+  padding: 0 18px 10px;
+  background: #ffffff;
+  color: #8a7600;
+  font-size: 11px;
+  text-align: center;
+}
+
+@media (max-width: 380px) {
+  .ai-chat-form .ai-voice-button {
+    width: auto;
+    min-width: 58px;
+  }
+}
+
+
+/* WELCOME AUDIO BUTTON */
+.welcome-audio-button {
+  flex: 0 0 auto;
+  padding: 12px 15px;
+  border: 2px solid #171717;
+  border-radius: 9px;
+  background: transparent;
+  color: #171717;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.welcome-audio-button:hover,
+.welcome-audio-button:focus-visible {
+  background: #171717;
+  color: #ffffff;
+}
+
+.welcome-audio-button:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+}
+
+@media (max-width: 700px) {
+  .welcome-audio-button {
+    padding: 10px 9px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 380px) {
+  .welcome-audio-button {
+    padding: 9px 7px;
+    font-size: 9px;
+  }
+}
+
+/* EMAIL AND PHONE LOGIN OPTIONS */
+.login-method-tabs {
+  display: flex;
+  gap: 10px;
+  margin: 22px 0;
+  padding: 5px;
+  background: #f4f4f4;
+  border-radius: 10px;
+}
+
+.login-method-tabs button {
+  flex: 1;
+  padding: 11px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #555;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.login-method-tabs button.active {
+  background: #ffffff;
+  color: #171717;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.09);
+}
+
+.phone-number-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding-left: 14px;
+  background: #fafafa;
+  border: 1px solid #dedede;
+  border-radius: 9px;
+}
+
+.phone-number-input span {
+  color: #333;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.phone-number-input input {
+  border: none;
+  background: transparent;
+  min-width: 0;
+}
+
+.phone-number-input input:focus {
+  border: none;
+  box-shadow: none;
+}
+
+#phone-recaptcha {
+  display: flex;
+  justify-content: center;
+  margin: 12px 0;
+}
+
+.login-notice {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #effaf1;
+  color: #23743a;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.login-back-button {
+  margin-top: 8px;
+  padding: 9px;
+  border: none;
+  background: transparent;
+  color: #555;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-back-button:hover {
+  color: #111;
+}

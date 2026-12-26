@@ -1,5 +1,6 @@
 
 import json
+import logging
 import re
 
 from google import genai
@@ -45,7 +46,40 @@ IMPORTANT RULES:
 - Never claim an order has been placed when only a
   preview has been generated.
 
+DISH SEARCH AND NEW CART ADDITIONS:
+
+- When the user asks to find, add, or order a named dish,
+  ALWAYS call search_dishes first using the requested dish name.
+- NEVER use search_restaurants to search for a dish name.
+  search_restaurants is only for finding restaurants.
+- search_dishes searches available dishes across open restaurants
+  and applies the authenticated user's dietary and allergen restrictions.
+- Use only the exact dish_id returned by search_dishes when
+  calling add_to_cart. Never invent or guess a dish_id.
+- If exactly one matching dish is returned, add the requested
+  quantity using add_to_cart.
+- If multiple matching dishes are returned, present their
+  dish names, restaurant names and prices, then ask the user
+  which one they want. Do not add any dish until they choose.
+- If no matching dishes are returned, clearly explain that
+  no matching available dish was found. Do not substitute
+  unrelated dishes or invent recommendations.
+- If the search tool returns an error, explain the error
+  instead of pretending that the search succeeded.
+- After adding a dish, report the result using the MCP
+  tool response. Do not claim success if the tool fails.
+
 CART MANAGEMENT:
+
+- Use view_cart before modifying or removing an existing item.
+- Use update_cart_item only when the user requests a specific quantity.
+- Use remove_from_cart when the user asks to remove, delete, or completely remove a dish.
+- Never use update_cart_item with quantity zero.
+- Use the exact dish_id returned by view_cart when removing an item.
+- Never use add_to_cart to modify an existing item's quantity.
+- Never assume an item exists in the cart.
+- Always report the updated cart and subtotal using the MCP tool result.
+- If multiple cart items have the same or similar names, ask the user to clarify.
 
 - Use view_cart to inspect the current cart before
   changing an existing item's quantity.
@@ -175,6 +209,27 @@ COMMUNICATION:
             ),
 
             types.FunctionDeclaration(
+                name="search_dishes",
+                description=(
+                    "Search available dishes by dish name across all open restaurants. "
+                    "Automatically applies the authenticated user's dietary and allergen "
+                    "restrictions. Use this tool whenever the user asks to find, add, "
+                    "or order a named dish. Do not use search_restaurants to search "
+                    "for dish names."
+                ),
+                parameters={
+                    "type": "OBJECT",
+                    "properties": {
+                        "search": {
+                            "type": "STRING",
+                            "description": "Dish name or key phrase, e.g. Masala Dosa."
+                        }
+                    },
+                    "required": ["search"]
+                }
+            ),
+
+            types.FunctionDeclaration(
                 name="add_to_cart",
                 description=(
                     "Add an available dish to the authenticated "
@@ -245,6 +300,24 @@ COMMUNICATION:
             ),
 
             types.FunctionDeclaration(
+                name="remove_from_cart",
+                description=(
+                    "Remove a specific dish completely from the "
+                    "authenticated user's cart. First call view_cart "
+                    "to identify the correct dish_id."
+                ),
+                parameters={
+                    "type": "OBJECT",
+                    "properties": {
+                        "dish_id": {
+                            "type": "INTEGER",
+                            "description": "Dish ID returned by view_cart."
+                        }
+                    },
+                    "required": ["dish_id"]
+                }
+            ),
+            types.FunctionDeclaration(
                 name="preview_order",
                 description=(
                     "Generate an order preview from the user's "
@@ -304,10 +377,12 @@ COMMUNICATION:
 
         self.allowed_tools = {
             "search_restaurants",
+            "search_dishes",
             "get_menu",
             "add_to_cart",
             "view_cart",
             "update_cart_item",
+            "remove_from_cart",
             "preview_order",
             "track_order",
             "cancel_order"
@@ -593,7 +668,115 @@ COMMUNICATION:
         return (
             f"{updated_dish['dish_name']} quantity successfully "
             f"updated to {updated_dish['quantity']}. "
-            f"Your updated cart subtotal is ₹{subtotal:.2f}."
+            f"Your updated cart subtotal is Ã¢â€šÂ¹{subtotal:.2f}."
+        )
+
+
+    def parse_cart_removal(self, message: str):
+        patterns = [
+            r"\b(?:remove|delete)\s+(?:the\s+)?(?P<dish>.+?)\s+from\s+(?:my\s+)?cart\b",
+            r"\b(?:remove|delete)\s+(?:the\s+)?(?P<dish>.+?)\s+cart\b"
+        ]
+
+        for pattern in patterns:
+            match = re.search(pattern, message, re.IGNORECASE)
+            if match:
+                return re.sub(
+                    r"\s+(?:item|dish)$",
+                    "",
+                    match.group("dish").strip(),
+                    flags=re.IGNORECASE
+                ).strip(" .,!?:;")
+
+        return None
+
+    async def handle_cart_removal(self, message: str, token: str):
+        dish_name = self.parse_cart_removal(message)
+
+        if not dish_name:
+            return None
+
+        cart = await self.execute_tool(
+            token=token,
+            tool_name="view_cart",
+            arguments={}
+        )
+
+        if not isinstance(cart, dict):
+            return "I couldn't check your cart. Please try again."
+
+        if cart.get("error"):
+            return f"I couldn't check your cart: {cart['error']}"
+
+        items = cart.get("items", [])
+
+        if not items:
+            return "Your cart is already empty."
+
+        def normalize(value):
+            return re.sub(r"[^a-z0-9]", "", str(value).lower())
+
+        requested_name = normalize(dish_name)
+
+        matches = [
+            item for item in items
+            if (
+                normalize(item.get("dish_name", "")) == requested_name
+                or normalize(item.get("dish_name", "")).startswith(requested_name)
+            )
+        ]
+
+        if not matches:
+            available = ", ".join(
+                item.get("dish_name", "Unknown dish") for item in items
+            )
+            return (
+                f"{dish_name} is not currently in your cart. "
+                f"Your cart contains: {available}."
+            )
+
+        if len(matches) > 1:
+            return (
+                f"I found multiple cart entries for {dish_name}. "
+                "Please clarify which one you want removed."
+            )
+
+        dish = matches[0]
+
+        if "dish_id" not in dish:
+            return "I couldn't identify this dish in your cart."
+
+        result = await self.execute_tool(
+            token=token,
+            tool_name="remove_from_cart",
+            arguments={"dish_id": dish["dish_id"]}
+        )
+
+        if not isinstance(result, dict):
+            return "I couldn't remove the dish. Please try again."
+
+        if result.get("error"):
+            return f"I couldn't remove the dish: {result['error']}"
+
+        remaining_items = result.get("items", [])
+
+        if any(
+            item.get("dish_id") == dish["dish_id"]
+            for item in remaining_items
+        ):
+            return "The removal could not be verified. Please check your cart."
+
+        if not remaining_items:
+            return (
+                f"{dish.get('dish_name', dish_name)} was removed successfully. "
+                "Your cart is now empty."
+            )
+
+        subtotal = result.get("subtotal", 0)
+
+        return (
+            f"{dish.get('dish_name', dish_name)} was removed successfully. "
+            f"Your updated cart subtotal is ?{subtotal:.2f}."
         )
 
     # --------------------------------------------------
@@ -615,8 +798,16 @@ COMMUNICATION:
                 "Authentication token is required."
             )
 
+        # Handle explicit cart removal requests directly.
+        removal_response = await self.handle_cart_removal(
+            message=message.strip(),
+            token=token
+        )
+
+        if removal_response is not None:
+            return removal_response
+
         # Handle explicit cart quantity updates directly.
-        # This prevents unnecessary Gemini tool loops.
         quantity_response = await self.handle_quantity_update(
             message=message.strip(),
             token=token
@@ -646,7 +837,11 @@ COMMUNICATION:
             temperature=0.2
         )
 
-        for _ in range(self.MAX_TOOL_ROUNDS):
+        successful_cart_mutations = set()
+
+        for tool_round in range(1, self.MAX_TOOL_ROUNDS + 1):
+
+            logging.warning("GEMINI TOOL ROUND %s", tool_round)
 
             response = await (
                 self.client.aio.models.generate_content(
@@ -711,11 +906,54 @@ COMMUNICATION:
                     function_call.args or {}
                 )
 
-                result = await self.execute_tool(
-                    token=token,
-                    tool_name=tool_name,
-                    arguments=arguments
+                logging.warning(
+                    "GEMINI TOOL CALL: %s | ARGS: %s",
+                    tool_name,
+                    arguments
                 )
+
+                mutation_tools = {
+                    "add_to_cart",
+                    "update_cart_item",
+                    "remove_from_cart"
+                }
+
+                mutation_key = (
+                    tool_name,
+                    tuple(sorted(arguments.items()))
+                )
+
+                if (
+                    tool_name in mutation_tools
+                    and mutation_key in successful_cart_mutations
+                ):
+                    result = {
+                        "message": (
+                            "This exact cart operation has already "
+                            "succeeded in this request. Do not repeat it. "
+                            "Use the previous result to answer the user."
+                        )
+                    }
+                    logging.warning(
+                        "BLOCKED DUPLICATE CART MUTATION: %s | %s",
+                        tool_name,
+                        arguments
+                    )
+                else:
+                    result = await self.execute_tool(
+                        token=token,
+                        tool_name=tool_name,
+                        arguments=arguments
+                    )
+
+                    if (
+                        tool_name in mutation_tools
+                        and isinstance(result, dict)
+                        and not result.get("error")
+                    ):
+                        successful_cart_mutations.add(mutation_key)
+
+                logging.warning("GEMINI TOOL RESULT: %s | %s", tool_name, result)
 
                 function_responses.append(
                     types.Part.from_function_response(

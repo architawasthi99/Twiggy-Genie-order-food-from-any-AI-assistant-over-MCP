@@ -482,6 +482,107 @@ def get_menu(
 
 
 # --------------------------------------------------
+
+# --------------------------------------------------
+# MCP TOOL 3: SEARCH DISHES
+# --------------------------------------------------
+
+@mcp.tool()
+def search_dishes(search: str) -> dict:
+    """
+    Search available dishes by name across restaurants.
+
+    Automatically applies the authenticated user's
+    dietary and allergen restrictions.
+    """
+
+    db = get_database_session()
+
+    try:
+        current_user = get_authenticated_user(db)
+
+        search_term = str(search or "").strip()
+
+        if not search_term:
+            return {
+                "error": "Please provide a dish name to search."
+            }
+
+        user_diet = str(
+            current_user.diet or ""
+        ).strip().lower()
+
+        if user_diet not in [
+            "veg", "jain", "eggetarian", "nonveg"
+        ]:
+            return {
+                "error": "Invalid dietary preference in user profile."
+            }
+
+        user_allergens = normalize_allergens(
+            current_user.allergens
+        )
+
+        matches = (
+            db.query(Dish, Restaurant)
+            .join(
+                Restaurant,
+                Dish.restaurant_id == Restaurant.id
+            )
+            .filter(
+                Dish.name.ilike(f"%{search_term}%"),
+                Dish.is_available.is_(True),
+                Restaurant.is_open.is_(True)
+            )
+            .order_by(Dish.rating.desc())
+            .limit(30)
+            .all()
+        )
+
+        safe_dishes = []
+
+        for dish, restaurant in matches:
+
+            if not validate_dietary_preference(
+                user_diet, dish
+            ):
+                continue
+
+            dish_allergens = normalize_allergens(
+                dish.allergens
+            )
+
+            if user_allergens.intersection(dish_allergens):
+                continue
+
+            safe_dishes.append({
+                "dish_id": dish.id,
+                "dish_name": dish.name,
+                "restaurant_id": restaurant.id,
+                "restaurant_name": restaurant.name,
+                "price": dish.price,
+                "rating": dish.rating,
+                "veg_type": dish.veg_type,
+                "jain_friendly": dish.jain_friendly,
+                "allergens": dish.allergens or [],
+                "prep_minutes": dish.prep_minutes
+            })
+
+        return {
+            "search_term": search_term,
+            "total_matches": len(safe_dishes),
+            "applied_diet": user_diet,
+            "applied_allergen_exclusions": sorted(
+                user_allergens
+            ),
+            "dishes": safe_dishes
+        }
+
+    finally:
+        db.close()
+
+
+# --------------------------------------------------
 # MCP TOOL 3: ADD TO CART
 # --------------------------------------------------
 
@@ -792,6 +893,79 @@ def update_cart_item(
 
 
 # --------------------------------------------------
+@mcp.tool()
+def remove_from_cart(dish_id: int) -> dict:
+    """
+    Remove a specific dish from the authenticated user's cart.
+    Deletes the cart itself if the removed dish was the last item.
+    """
+
+    db = get_database_session()
+
+    try:
+        current_user = get_authenticated_user(db)
+
+        cart = db.query(Cart).filter(
+            Cart.user_id == current_user.id
+        ).first()
+
+        if not cart:
+            return {
+                "error": "Your cart is empty."
+            }
+
+        cart_item = db.query(CartItem).filter(
+            CartItem.cart_id == cart.id,
+            CartItem.dish_id == dish_id
+        ).first()
+
+        if not cart_item:
+            return {
+                "error": "This dish was not found in your cart."
+            }
+
+        dish = db.query(Dish).filter(
+            Dish.id == dish_id
+        ).first()
+
+        dish_name = dish.name if dish else "The selected dish"
+
+        db.delete(cart_item)
+        db.flush()
+
+        remaining_items = db.query(CartItem).filter(
+            CartItem.cart_id == cart.id
+        ).count()
+
+        if remaining_items == 0:
+            db.delete(cart)
+            db.commit()
+
+            return {
+                "message": f"{dish_name} removed successfully. Your cart is now empty.",
+                "items": [],
+                "total_items": 0,
+                "subtotal": 0
+            }
+
+        db.commit()
+        db.refresh(cart)
+
+        return build_cart_response(
+            db,
+            current_user,
+            cart,
+            f"{dish_name} removed successfully."
+        )
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+
+
 # MCP TOOL 6: PREVIEW ORDER
 # --------------------------------------------------
 
@@ -1008,7 +1182,7 @@ def preview_order() -> dict:
             "requires_additional_consent": total_amount > 2000,
 
             "next_step": (
-                "The order total exceeds ₹2,000. Ask the user for "
+                "The order total exceeds â‚¹2,000. Ask the user for "
                 "explicit additional consent."
                 if total_amount > 2000
                 else "Show the complete preview and wait for explicit "
@@ -1040,7 +1214,7 @@ def place_order(
     Place an order using a valid and unexpired order preview.
 
     Requires explicit user confirmation.
-    Orders above ₹2,000 require additional consent.
+    Orders above â‚¹2,000 require additional consent.
     The cart must remain unchanged after preview.
     """
 
@@ -1095,7 +1269,7 @@ def place_order(
         if confirmation.total_amount > 2000 and not additional_consent:
             return {
                 "error": (
-                    "Order total exceeds ₹2,000. "
+                    "Order total exceeds â‚¹2,000. "
                     "Additional explicit consent is required."
                 ),
                 "total_amount": confirmation.total_amount,

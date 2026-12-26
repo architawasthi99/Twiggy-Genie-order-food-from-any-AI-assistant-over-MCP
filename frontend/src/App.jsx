@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   loginUser,
@@ -21,6 +21,14 @@ import {
   simulateOrderStatus,
   chatWithAI,
 } from "./services/api";
+
+import {
+  firebaseAuth,
+  setupRecaptcha,
+  sendPhoneOtp,
+} from "./services/firebase";
+
+import { loginWithPhone } from "./services/api";
 
 import "./App.css";
 
@@ -114,6 +122,14 @@ function App() {
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
 
+  // PHONE OTP LOGIN
+  const [loginMethod, setLoginMethod] = useState("email");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [confirmationResult, setConfirmationResult] = useState(null);
+  const [otpLoading, setOtpLoading] = useState(false);
+  const recaptchaVerifierRef = useRef(null);
+
   // PROFILE AND ADDRESS
   const [profile, setProfile] = useState(null);
   const [deliveryAddress, setDeliveryAddress] = useState("");
@@ -156,6 +172,7 @@ function App() {
 
   // INTERFACE
   const [activeTab, setActiveTab] = useState("restaurants");
+  const activeTabRef = useRef("restaurants");
   const [search, setSearch] = useState("");
   const [cuisineFilter, setCuisineFilter] = useState("All");
   const [error, setError] = useState("");
@@ -165,6 +182,22 @@ function App() {
   const [aiMessages, setAiMessages] = useState([]);
   const [aiInput, setAiInput] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
+
+  // VOICE ASSISTANT
+  const recognitionRef = useRef(null);
+  const welcomeAnnouncedRef = useRef(null);
+  const handsFreeRef = useRef(false);
+  const recognitionRestartRef = useRef(null);
+  const speechPauseRef = useRef(false);
+  const voiceRepliesRef = useRef(false);
+  const voiceCheckoutStepRef = useRef("idle");
+  const voiceCheckoutBusyRef = useRef(false);
+  const voiceCheckoutCartSignatureRef = useRef("");
+  const [isListening, setIsListening] = useState(false);
+  const [isHandsFree, setIsHandsFree] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceRepliesEnabled, setVoiceRepliesEnabled] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
 
   // LOAD PROFILE
   const loadProfile = async () => {
@@ -287,6 +320,7 @@ function App() {
     try {
       const data = await getCart();
       setCart(data);
+      return data;
     } catch (err) {
       if (
         (err.message || "").toLowerCase().includes("cart") ||
@@ -325,6 +359,47 @@ function App() {
     }
   }, [user?.id]);
 
+  // ESCAPE KEY STOPS VOICE OUTPUT
+  useEffect(() => {
+    const handleSpeechShortcut = (event) => {
+      if (
+        event.key === "Escape" &&
+        "speechSynthesis" in window &&
+        (window.speechSynthesis.speaking || window.speechSynthesis.pending)
+      ) {
+        event.preventDefault();
+        window.speechSynthesis.cancel();
+        setIsSpeaking(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleSpeechShortcut);
+
+    return () => {
+      window.removeEventListener("keydown", handleSpeechShortcut);
+    };
+  }, []);
+
+  // CLEAN UP VOICE RESOURCES
+  useEffect(() => {
+    return () => {
+      handsFreeRef.current = false;
+      speechPauseRef.current = false;
+      clearTimeout(recognitionRestartRef.current);
+
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+
+      try {
+        recognition?.stop();
+      } catch {}
+
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
   // LOGIN
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -342,68 +417,821 @@ function App() {
     }
   };
 
+  // SEND PHONE LOGIN OTP
+  const handleSendPhoneOtp = async (e) => {
+    e.preventDefault();
+
+    const digits = phoneNumber.replace(/\D/g, "");
+
+    if (!/^\d{10}$/.test(digits)) {
+      setError("Please enter a valid 10-digit Indian mobile number.");
+      return;
+    }
+
+    setError("");
+    setOtpLoading(true);
+
+    try {
+      if (recaptchaVerifierRef.current) {
+        recaptchaVerifierRef.current.clear();
+        recaptchaVerifierRef.current = null;
+      }
+
+      const verifier = setupRecaptcha("phone-recaptcha");
+      recaptchaVerifierRef.current = verifier;
+
+      const result = await sendPhoneOtp(`+91${digits}`, verifier);
+
+      setConfirmationResult(result);
+      setNotice("OTP sent successfully. Please check your phone.");
+    } catch (err) {
+      recaptchaVerifierRef.current?.clear();
+      recaptchaVerifierRef.current = null;
+      setError(err.message || "Unable to send OTP. Please try again.");
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
+  // VERIFY PHONE LOGIN OTP
+  const handleVerifyPhoneOtp = async (e) => {
+    e.preventDefault();
+
+    if (!confirmationResult) {
+      setError("Please request an OTP first.");
+      return;
+    }
+
+    if (!/^\d{6}$/.test(otpCode.trim())) {
+      setError("Please enter the 6-digit OTP.");
+      return;
+    }
+
+    setError("");
+    setOtpLoading(true);
+
+    try {
+      const credential = await confirmationResult.confirm(otpCode.trim());
+      const firebaseIdToken = await credential.user.getIdToken();
+
+      const data = await loginWithPhone(firebaseIdToken);
+
+      setUser(data.user);
+      setPhoneNumber("");
+      setOtpCode("");
+      setConfirmationResult(null);
+      recaptchaVerifierRef.current?.clear();
+      recaptchaVerifierRef.current = null;
+      setNotice("");
+    } catch (err) {
+      setError(err.message || "OTP verification failed. Please try again.");
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
+  // VOICE INPUT
+  const startVoiceInput = (continuous = false) => {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      if (continuous) {
+        handsFreeRef.current = false;
+        setIsHandsFree(false);
+        clearTimeout(recognitionRestartRef.current);
+      }
+
+      setVoiceError("Voice input is not supported by this browser.");
+      return;
+    }
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+
+    clearTimeout(recognitionRestartRef.current);
+    setVoiceError("");
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.continuous = continuous;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setIsListening(true);
+      setVoiceError("");
+    };
+
+    recognition.onresult = (event) => {
+      const result = event.results[event.results.length - 1];
+      const transcript = result?.[0]?.transcript?.trim();
+
+      if (transcript) {
+        handleSendAIMessage(null, transcript);
+      }
+    };
+
+    recognition.onerror = (event) => {
+      const messages = {
+        "not-allowed": "Microphone permission denied. Please allow microphone access.",
+        "no-speech": "No speech detected. Listening will resume.",
+        "audio-capture": "No microphone was detected.",
+        "network": "Voice recognition encountered a network error.",
+        "aborted": "Voice recognition stopped.",
+      };
+
+      if (event.error !== "no-speech" && event.error !== "aborted") {
+        setVoiceError(messages[event.error] || "Voice recognition failed.");
+      }
+
+      if (["not-allowed", "service-not-allowed", "audio-capture", "network"].includes(event.error)) {
+        handsFreeRef.current = false;
+        setIsHandsFree(false);
+        clearTimeout(recognitionRestartRef.current);
+      }
+    };
+
+    recognition.onend = () => {
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+      }
+
+      setIsListening(false);
+
+      if (handsFreeRef.current && !speechPauseRef.current) {
+        clearTimeout(recognitionRestartRef.current);
+
+        recognitionRestartRef.current = setTimeout(() => {
+          if (
+            handsFreeRef.current &&
+            !speechPauseRef.current &&
+            !recognitionRef.current
+          ) {
+            startVoiceInput(true);
+          }
+        }, 700);
+      }
+    };
+
+    recognitionRef.current = recognition;
+
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsListening(false);
+
+      if (continuous) {
+        handsFreeRef.current = false;
+        setIsHandsFree(false);
+        clearTimeout(recognitionRestartRef.current);
+      }
+
+      setVoiceError("Could not start the microphone. Please try again.");
+    }
+  };
+
+  const stopVoiceInput = () => {
+    handsFreeRef.current = false;
+    setIsHandsFree(false);
+    speechPauseRef.current = true;
+    clearTimeout(recognitionRestartRef.current);
+
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+
+    try {
+      recognition?.stop();
+    } catch {}
+
+    setIsListening(false);
+  };
+
+  // VOICE OUTPUT
+  const stopSpeaking = () => {
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    setIsSpeaking(false);
+    speechPauseRef.current = false;
+
+    if (handsFreeRef.current) {
+      clearTimeout(recognitionRestartRef.current);
+
+      recognitionRestartRef.current = setTimeout(() => {
+        if (handsFreeRef.current && !recognitionRef.current) {
+          startVoiceInput(true);
+        }
+      }, 500);
+    }
+  };
+
+  const speakAssistantResponse = (message) => {
+    if (
+      activeTabRef.current !== "ai" ||
+      !voiceRepliesRef.current ||
+      !("speechSynthesis" in window) ||
+      !message
+    ) {
+      return;
+    }
+
+    speechPauseRef.current = true;
+    clearTimeout(recognitionRestartRef.current);
+
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+
+    try {
+      recognition?.stop();
+    } catch {}
+
+    setIsListening(false);
+    window.speechSynthesis.cancel();
+
+    const spokenMessage = message
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+      .replace(/^\s*[-*+]\s+/gm, "")
+      .replace(/^\s*\d+[.)]\s+/gm, "")
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/__(.*?)__/g, "$1")
+      .replace(/[*_`~]/g, "")
+      .replace(/<[^>]*>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const numberToIndianWords = (value) => {
+      const ones = [
+        "zero", "one", "two", "three", "four", "five",
+        "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen"
+      ];
+
+      const tens = [
+        "", "", "twenty", "thirty", "forty",
+        "fifty", "sixty", "seventy", "eighty", "ninety"
+      ];
+
+      const convert = (num) => {
+        if (num < 20) return ones[num];
+
+        if (num < 100) {
+          return tens[Math.floor(num / 10)] +
+            (num % 10 ? " " + ones[num % 10] : "");
+        }
+
+        const scales = [
+          [10000000, "crore"],
+          [100000, "lakh"],
+          [1000, "thousand"],
+          [100, "hundred"]
+        ];
+
+        for (const [scale, label] of scales) {
+          if (num >= scale) {
+            return convert(Math.floor(num / scale)) +
+              " " + label +
+              (num % scale ? " " + convert(num % scale) : "");
+          }
+        }
+
+        return "";
+      };
+
+      return convert(value);
+    };
+
+    const spokenCurrencyMessage = spokenMessage.replace(
+      /(?:\u20B9|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)/gi,
+      (_, amount) => {
+        const numericAmount = Number(amount.replace(/,/g, ""));
+        if (!Number.isFinite(numericAmount)) return amount;
+
+        const rupees = Math.floor(numericAmount);
+        const paise = Math.round((numericAmount - rupees) * 100);
+
+        return numberToIndianWords(rupees) + " rupees" +
+          (paise ? " and " + numberToIndianWords(paise) + " paise" : "");
+      }
+    );
+
+    const utterance = new window.SpeechSynthesisUtterance(spokenCurrencyMessage);
+    utterance.lang = "en-IN";
+
+    const heeraVoice = window.speechSynthesis
+      .getVoices()
+      .find(
+        (voice) =>
+          voice.name.includes("Microsoft Heera") &&
+          voice.lang === "en-IN"
+      );
+
+    if (heeraVoice) {
+      utterance.voice = heeraVoice;
+    }
+
+    utterance.rate = 0.9;
+    utterance.pitch = 1;
+
+    const finishSpeaking = () => {
+      setIsSpeaking(false);
+      speechPauseRef.current = false;
+
+      if (handsFreeRef.current) {
+        clearTimeout(recognitionRestartRef.current);
+
+        recognitionRestartRef.current = setTimeout(() => {
+          if (
+            handsFreeRef.current &&
+            !speechPauseRef.current &&
+            !recognitionRef.current
+          ) {
+            startVoiceInput(true);
+          }
+        }, 500);
+      }
+    };
+
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = finishSpeaking;
+    utterance.onerror = finishSpeaking;
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const toggleHandsFree = () => {
+    if (handsFreeRef.current) {
+      stopVoiceInput();
+      return;
+    }
+
+    handsFreeRef.current = true;
+    speechPauseRef.current = false;
+    clearTimeout(recognitionRestartRef.current);
+    setIsHandsFree(true);
+    voiceRepliesRef.current = true;
+    setVoiceRepliesEnabled(true);
+    setVoiceError("");
+    startVoiceInput(true);
+  };
+
+  const toggleVoiceReplies = () => {
+    if (voiceRepliesRef.current) {
+      voiceRepliesRef.current = false;
+      stopSpeaking();
+      setVoiceRepliesEnabled(false);
+    } else {
+      voiceRepliesRef.current = true;
+      setVoiceRepliesEnabled(true);
+      setVoiceError("");
+    }
+  };
+
+  // VOICE CHECKOUT HELPERS
+  const getVoiceCartSignature = (currentCart) =>
+    JSON.stringify(
+      (currentCart?.items || [])
+        .map((item) => ({
+          dish_id: item.dish_id,
+          quantity: item.quantity,
+          price: item.price,
+        }))
+        .sort((a, b) => a.dish_id - b.dish_id)
+    );
+
+  const formatVoicePrice = (amount) =>
+    new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: "INR",
+      maximumFractionDigits: 2,
+    }).format(Number(amount) || 0);
+
+  const isExplicitVoiceYes = (message) =>
+    /^(yes|yes please|yeah|yeah please|yep|yup|correct|confirm|confirm order|place order|go ahead|do it|sure|proceed)$/i.test(
+      message.trim().replace(/[.!?]+$/, "")
+    );
+
+  const isExplicitVoiceNo = (message) =>
+    /^(no|no thanks|no thank you|nope|don't|do not|cancel|cancel order|not now|stop)$/i.test(
+      message.trim().replace(/[.!?]+$/, "")
+    );
+
+  const sendVoiceAssistantMessage = (message) => {
+    setAiMessages((previous) => [
+      ...previous,
+      { role: "assistant", content: message },
+    ]);
+
+    speakAssistantResponse(message);
+  };
+
+  // WELCOME ANNOUNCEMENT
+  const speakWelcomeMessage = () => {
+    if (!("speechSynthesis" in window)) {
+      setVoiceError("Speech output is not supported by this browser.");
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    const currentUser = user?.id || user?.email;
+    if (currentUser) {
+      welcomeAnnouncedRef.current = currentUser;
+    }
+
+    const utterance = new window.SpeechSynthesisUtterance(
+      "Welcome to Twiggy Genie. What would you like to order? " +
+      "For the easiest voice ordering experience, press Tab until you hear Hands-free Off, then press Enter or Space to activate it. " +
+      "Allow microphone permission when your browser asks. " +
+      "Hands-free mode will listen continuously until you turn it off. " +
+      "You can say things like, add two vegetable burgers and one pizza. " +
+      "Twiggy will read your cart items, quantities, prices, delivery fee and total aloud. " +
+      "Twiggy will then ask whether you want to change your delivery address. " +
+      "Before an order is placed, Twiggy will ask for your final confirmation. " +
+      "Only say yes when you really want to place the order. " +
+      "Say no if you do not want to place it. " +
+      "Use Tab to move between controls and Enter or Space to activate a button. " +
+      "You can also use the regular microphone button for one voice request, or type a message and press Send. " +
+      "Turn hands-free mode off whenever you want to stop listening."
+    );
+
+    utterance.lang = "en-IN";
+
+    const heeraVoice = window.speechSynthesis
+      .getVoices()
+      .find(
+        (voice) =>
+          voice.name.includes("Microsoft Heera") &&
+          voice.lang === "en-IN"
+      );
+
+    if (heeraVoice) {
+      utterance.voice = heeraVoice;
+    }
+
+    utterance.rate = 0.9;
+    utterance.pitch = 1;
+
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  // STOP SPEECH WHEN NAVIGATING BETWEEN TABS
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    stopSpeaking();
+  }, [activeTab]);
+
+  // VOICE CHECKOUT CONVERSATION
+  const handleVoiceCheckoutMessage = async (message) => {
+    const step = voiceCheckoutStepRef.current;
+
+    if (step === "idle") return false;
+
+    if (voiceCheckoutBusyRef.current) return true;
+
+    voiceCheckoutBusyRef.current = true;
+
+    setAiMessages((previous) => [
+      ...previous,
+      { role: "user", content: message },
+    ]);
+
+    const normalized = message.trim().replace(/[.!?]+$/, "");
+
+    try {
+      if (step === "awaiting_address_change") {
+        if (isExplicitVoiceYes(normalized)) {
+          voiceCheckoutStepRef.current = "awaiting_new_address";
+          sendVoiceAssistantMessage(
+            "Please speak your complete new delivery address, including house number, street, area, and city."
+          );
+        } else if (isExplicitVoiceNo(normalized)) {
+          voiceCheckoutStepRef.current = "awaiting_order_confirmation";
+          sendVoiceAssistantMessage(
+            "Your saved delivery address will remain unchanged. Should I place your order? Please say yes to confirm or no to cancel."
+          );
+        } else {
+          sendVoiceAssistantMessage(
+            "I didn't catch that. Would you like to change your delivery address? Please say yes or no."
+          );
+        }
+
+        return true;
+      }
+
+      if (step === "awaiting_new_address") {
+        if (
+          normalized.length < 8 ||
+          isExplicitVoiceYes(normalized) ||
+          isExplicitVoiceNo(normalized)
+        ) {
+          sendVoiceAssistantMessage(
+            "That address seems incomplete. Please speak your full delivery address."
+          );
+          return true;
+        }
+
+        const savedProfile = await updateProfile({
+          address: normalized,
+        });
+
+        setProfile(savedProfile);
+        setDeliveryAddress(savedProfile.address || normalized);
+
+        const updatedUser = { ...user, ...savedProfile };
+        setUser(updatedUser);
+        localStorage.setItem("user", JSON.stringify(updatedUser));
+
+        setProfileForm((previous) => ({
+          ...previous,
+          address: savedProfile.address || normalized,
+        }));
+
+        voiceCheckoutStepRef.current = "awaiting_order_confirmation";
+
+        sendVoiceAssistantMessage(
+          `Your delivery address has been updated to ${savedProfile.address || normalized}. Should I place your order? Please say yes to confirm or no to cancel.`
+        );
+
+        return true;
+      }
+
+      if (step === "awaiting_order_confirmation") {
+        if (isExplicitVoiceNo(normalized)) {
+          voiceCheckoutStepRef.current = "idle";
+          voiceCheckoutCartSignatureRef.current = "";
+          sendVoiceAssistantMessage(
+            "No problem. Your order has not been placed. Your items are still in your cart."
+          );
+          return true;
+        }
+
+        if (!isExplicitVoiceYes(normalized)) {
+          sendVoiceAssistantMessage(
+            "I need a clear confirmation before placing your order. Please say yes to place it, or no to cancel."
+          );
+          return true;
+        }
+
+        const currentCart = await getCart();
+
+        if (!currentCart?.items?.length) {
+          setCart(null);
+          voiceCheckoutStepRef.current = "idle";
+          voiceCheckoutCartSignatureRef.current = "";
+          sendVoiceAssistantMessage(
+            "Your cart is empty, so I cannot place an order."
+          );
+          return true;
+        }
+
+        const currentSignature = getVoiceCartSignature(currentCart);
+
+        if (currentSignature !== voiceCheckoutCartSignatureRef.current) {
+          setCart(currentCart);
+          voiceCheckoutCartSignatureRef.current = currentSignature;
+          voiceCheckoutStepRef.current = "awaiting_address_change";
+
+          const deliveryFee = 30;
+          const total = Number(currentCart.subtotal || 0) + deliveryFee;
+          const itemLines = currentCart.items.map(
+            (item) =>
+              `${item.quantity} ${item.dish_name}, ${formatVoicePrice(item.item_total)}`
+          );
+
+          sendVoiceAssistantMessage(
+            `Your cart has changed. Here is the updated order summary. ${itemLines.join(". ")}. Subtotal ${formatVoicePrice(currentCart.subtotal)}. Delivery fee ${formatVoicePrice(deliveryFee)}. Total ${formatVoicePrice(total)}. Would you like to change your delivery address? Please say yes or no.`
+          );
+
+          return true;
+        }
+
+        setCart(currentCart);
+
+        const verifiedAddress = (
+          profile?.address ||
+          deliveryAddress ||
+          ""
+        ).trim();
+
+        const order = await handlePlaceOrder(
+          currentCart,
+          verifiedAddress
+        );
+
+        if (order) {
+          voiceCheckoutStepRef.current = "idle";
+          voiceCheckoutCartSignatureRef.current = "";
+          sendVoiceAssistantMessage(
+            `Your order has been placed successfully. Your order number is ${order.id || order.order_id || "confirmed"}. Thank you for ordering with Twiggy Genie.`
+          );
+        } else {
+          voiceCheckoutStepRef.current = "idle";
+          voiceCheckoutCartSignatureRef.current = "";
+          sendVoiceAssistantMessage(
+            "I couldn't complete your order. Please check the message on your screen and try again."
+          );
+        }
+
+        return true;
+      }
+
+      return true;
+    } catch (err) {
+      setError(err.message || "Voice checkout could not continue.");
+      sendVoiceAssistantMessage(
+        err.message || "Something went wrong. Please try again."
+      );
+      return true;
+    } finally {
+      voiceCheckoutBusyRef.current = false;
+    }
+  };
+
   // AI ASSISTANT CHAT
-  const handleSendAIMessage = async (e) => {
+  const handleSendAIMessage = async (e, spokenMessage = null) => {
     e?.preventDefault();
 
-    const message = aiInput.trim();
+    const isVoiceMessage = typeof spokenMessage === "string";
+    const message = (isVoiceMessage ? spokenMessage : aiInput).trim();
 
     if (!message || aiLoading) return;
 
+    // Handle address and confirmation answers locally.
+    if (isVoiceMessage && voiceCheckoutStepRef.current !== "idle") {
+      speechPauseRef.current = true;
+      clearTimeout(recognitionRestartRef.current);
+
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+
+      try {
+        recognition?.stop();
+      } catch {}
+
+      setIsListening(false);
+      await handleVoiceCheckoutMessage(message);
+      return;
+    }
+
     setError("");
 
-    // Capture previous conversation before adding the new message.
+    // Pause continuous recognition while processing a voice request.
+    if (isVoiceMessage) {
+      speechPauseRef.current = true;
+      clearTimeout(recognitionRestartRef.current);
+
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+
+      try {
+        recognition?.stop();
+      } catch {}
+
+      setIsListening(false);
+    }
+
+    // Remember the cart before the AI operation.
+    let previousCartSignature = "";
+
+    if (isVoiceMessage) {
+      try {
+        const previousCart = await getCart();
+        previousCartSignature = getVoiceCartSignature(previousCart);
+      } catch {
+        previousCartSignature = "";
+      }
+    }
+
     const history = aiMessages
       .filter(
         (item) =>
           !item.isError &&
           (item.role === "user" || item.role === "assistant")
       )
-      .map(({ role, content }) => ({
-        role,
-        content,
-      }));
+      .map(({ role, content }) => ({ role, content }));
 
     setAiMessages((previous) => [
       ...previous,
-      {
-        role: "user",
-        content: message,
-      },
+      { role: "user", content: message },
     ]);
 
-    setAiInput("");
+    if (!isVoiceMessage) {
+      setAiInput("");
+    }
+
     setAiLoading(true);
 
     try {
-      // Send current message and previous conversation.
       const response = await chatWithAI(message, history);
+      const reply = response.reply || "I couldn't generate a response.";
 
-      // Automatically synchronize the cart with the backend.
-      // This ensures AI cart operations appear immediately in the UI.
-      await loadCart();
+      // Fetch the real backend cart after the AI operation.
+      let latestCart = null;
+
+      try {
+        latestCart = await getCart();
+      } catch {
+        latestCart = null;
+      }
+
+      setCart(latestCart?.items?.length ? latestCart : null);
+
+      const latestSignature = getVoiceCartSignature(latestCart);
+      const cartChanged =
+        isVoiceMessage &&
+        latestCart?.items?.length > 0 &&
+        latestSignature !== previousCartSignature;
 
       setAiMessages((previous) => [
         ...previous,
-        {
-          role: "assistant",
-          content:
-            response.reply || "I couldn't generate a response.",
-        },
+        { role: "assistant", content: reply },
       ]);
+
+      if (cartChanged) {
+        voiceCheckoutCartSignatureRef.current = latestSignature;
+
+        const savedAddress = (
+          deliveryAddress ||
+          profile?.address ||
+          ""
+        ).trim();
+
+        const deliveryFee = 30;
+        const total = Number(latestCart.subtotal || 0) + deliveryFee;
+
+        const itemLines = latestCart.items.map(
+          (item) =>
+            `${item.quantity} ${item.dish_name} at ${formatVoicePrice(item.price)} each, line total ${formatVoicePrice(item.item_total)}`
+        );
+
+        const summary =
+          `Your cart has been updated. Here is your order summary. ` +
+          `${itemLines.join(". ")}. ` +
+          `Subtotal ${formatVoicePrice(latestCart.subtotal)}. ` +
+          `Delivery fee ${formatVoicePrice(deliveryFee)}. ` +
+          `Total ${formatVoicePrice(total)}.`;
+
+        if (savedAddress) {
+          voiceCheckoutStepRef.current = "awaiting_address_change";
+
+          sendVoiceAssistantMessage(
+            `${summary} Your saved delivery address is ${savedAddress}. Would you like to change your delivery address? Please say yes or no.`
+          );
+        } else {
+          voiceCheckoutStepRef.current = "awaiting_new_address";
+
+          sendVoiceAssistantMessage(
+            `${summary} You don't have a saved delivery address. Please speak your complete delivery address.`
+          );
+        }
+      } else {
+        speakAssistantResponse(reply);
+      }
+
+      if (!isVoiceMessage) {
+        await loadCart();
+      }
     } catch (err) {
+      const errorMessage =
+        err.message ||
+        "Sorry, I couldn't connect to the AI assistant. Please try again.";
+
+      speakAssistantResponse(errorMessage);
+
       setAiMessages((previous) => [
         ...previous,
         {
           role: "assistant",
-          content:
-            err.message ||
-            "Sorry, I couldn't connect to the AI assistant. Please try again.",
+          content: errorMessage,
           isError: true,
         },
       ]);
     } finally {
       setAiLoading(false);
+
+      // Resume hands-free listening when speech output is disabled.
+      if (isVoiceMessage && handsFreeRef.current && !voiceRepliesRef.current) {
+        speechPauseRef.current = false;
+
+        recognitionRestartRef.current = setTimeout(() => {
+          if (handsFreeRef.current && !recognitionRef.current) {
+            startVoiceInput(true);
+          }
+        }, 500);
+      }
     }
   };
 
@@ -414,7 +1242,12 @@ function App() {
 
   // LOGOUT
   const handleLogout = () => {
+    stopVoiceInput();
+    voiceRepliesRef.current = false;
+    stopSpeaking();
+
     logoutUser();
+    welcomeAnnouncedRef.current = null;
 
     setUser(null);
     setProfile(null);
@@ -612,14 +1445,17 @@ function App() {
   };
 
   // PLACE ORDER
-  const handlePlaceOrder = async () => {
-    if (placingOrder || actionLoading || !cart?.items?.length) return;
+  const handlePlaceOrder = async (
+    currentCart = cart,
+    addressOverride = deliveryAddress
+  ) => {
+    if (placingOrder || actionLoading || !currentCart?.items?.length) return null;
 
-    const address = deliveryAddress.trim();
+    const address = (addressOverride || "").trim();
 
     if (!address) {
       setError("Please enter your delivery address before placing your order.");
-      return;
+      return null;
     }
 
     setPlacingOrder(true);
@@ -655,8 +1491,11 @@ function App() {
       } catch (historyError) {
         console.error("Order history refresh failed:", historyError);
       }
+
+      return order;
     } catch (err) {
       setError(err.message);
+      return null;
     } finally {
       setPlacingOrder(false);
     }
@@ -780,42 +1619,161 @@ function App() {
             Good food. Great mood. Delivered.
           </p>
 
-          <form onSubmit={handleLogin}>
-            <label>Email Address</label>
-
-            <input
-              type="email"
-              placeholder="Enter your email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-
-            <label>Password</label>
-
-            <input
-              type="password"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-
-            {error && (
-              <div className="error-message">{error}</div>
-            )}
+          <div className="login-method-tabs">
+            <button
+              type="button"
+              className={loginMethod === "email" ? "active" : ""}
+              onClick={() => {
+                setLoginMethod("email");
+                setError("");
+                setNotice("");
+              }}
+            >
+              Email Login
+            </button>
 
             <button
-              type="submit"
-              className="primary-button login-submit"
-              disabled={loginLoading}
+              type="button"
+              className={loginMethod === "phone" ? "active" : ""}
+              onClick={() => {
+                setLoginMethod("phone");
+                setError("");
+                setNotice("");
+              }}
             >
-              {loginLoading ? "Logging in..." : "Login"}
+              Phone Login
             </button>
-          </form>
+          </div>
+
+          {loginMethod === "email" ? (
+            <form onSubmit={handleLogin}>
+              <label>Email Address</label>
+
+              <input
+                type="email"
+                placeholder="Enter your email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+
+              <label>Password</label>
+
+              <input
+                type="password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+
+              {error && (
+                <div className="error-message">{error}</div>
+              )}
+
+              <button
+                type="submit"
+                className="primary-button login-submit"
+                disabled={loginLoading}
+              >
+                {loginLoading ? "Logging in..." : "Login"}
+              </button>
+            </form>
+          ) : (
+            <form
+              onSubmit={
+                confirmationResult
+                  ? handleVerifyPhoneOtp
+                  : handleSendPhoneOtp
+              }
+            >
+              {!confirmationResult ? (
+                <>
+                  <label>Mobile Number</label>
+
+                  <div className="phone-number-input">
+                    <span>+91</span>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      placeholder="10-digit mobile number"
+                      value={phoneNumber}
+                      onChange={(e) =>
+                        setPhoneNumber(
+                          e.target.value.replace(/\D/g, "").slice(0, 10)
+                        )
+                      }
+                      maxLength={10}
+                      required
+                    />
+                  </div>
+
+                  <div id="phone-recaptcha"></div>
+
+                  <button
+                    type="submit"
+                    className="primary-button login-submit"
+                    disabled={otpLoading}
+                  >
+                    {otpLoading ? "Sending OTP..." : "Send OTP"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <label>Enter OTP</label>
+
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="Enter 6-digit OTP"
+                    value={otpCode}
+                    onChange={(e) =>
+                      setOtpCode(
+                        e.target.value.replace(/\D/g, "").slice(0, 6)
+                      )
+                    }
+                    maxLength={6}
+                    required
+                  />
+
+                  <button
+                    type="submit"
+                    className="primary-button login-submit"
+                    disabled={otpLoading}
+                  >
+                    {otpLoading ? "Verifying..." : "Verify OTP"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="login-back-button"
+                    onClick={() => {
+                      setConfirmationResult(null);
+                      setOtpCode("");
+                      setError("");
+                      setNotice("");
+                      recaptchaVerifierRef.current?.clear();
+                      recaptchaVerifierRef.current = null;
+                    }}
+                  >
+                    Change mobile number
+                  </button>
+                </>
+              )}
+
+              {error && (
+                <div className="error-message">{error}</div>
+              )}
+            </form>
+          )}
+
+          {notice && (
+            <div className="login-notice">{notice}</div>
+          )}
 
           <p className="login-footer">
-            Powered by AI · FastAPI · MCP
+            Powered by AI ? FastAPI ? MCP
           </p>
         </div>
       </div>
@@ -850,6 +1808,15 @@ function App() {
               <strong>{user.email}</strong>
               <span>{profile?.city || user.city || "Your location"}</span>
             </div>
+
+            <button
+              type="button"
+              className="welcome-audio-button"
+              onClick={speakWelcomeMessage}
+              aria-label="Replay Twiggy welcome and voice instructions"
+            >
+              Hear Instructions
+            </button>
 
             <button
               className="logout-button"
@@ -1881,7 +2848,14 @@ function App() {
             {/* CHAT INTERFACE */}
             <div className="ai-chat-container">
               {aiMessages.length > 0 && (
-                <div className="ai-chat-messages">
+                <div
+                  className="ai-chat-messages"
+                  role="log"
+                  aria-label="Twiggy Genie conversation"
+                  aria-live="polite"
+                  aria-relevant="additions"
+                  aria-atomic="false"
+                >
                   {aiMessages.map((message, index) => (
                     <div
                       key={index}
@@ -1947,6 +2921,51 @@ function App() {
                 />
 
                 <button
+                  type="button"
+                  className={`ai-voice-button ${isHandsFree ? "active" : ""}`}
+                  onClick={toggleHandsFree}
+                  aria-label={isHandsFree ? "Turn off hands-free listening" : "Turn on hands-free listening"}
+                  aria-pressed={isHandsFree}
+                  title="Activate continuous voice ordering"
+                >
+                  {isHandsFree ? "Hands-free: On" : "Hands-free: Off"}
+                </button>
+
+                <button
+                  type="button"
+                  className={`ai-voice-button ${isListening ? "active" : ""}`}
+                  onClick={isListening ? stopVoiceInput : startVoiceInput}
+                  disabled={aiLoading}
+                  aria-label={isListening ? "Microphone on. Stop listening." : "Microphone off. Start voice input."}
+                  aria-pressed={isListening}
+                  title={isListening ? "Microphone on. Click to turn off." : "Microphone off. Click to turn on."}
+                >
+                  {isListening ? "Mic: On" : "Mic: Off"}
+                </button>
+
+                <button
+                  type="button"
+                  className={`ai-voice-button ${voiceRepliesEnabled ? "active" : ""}`}
+                  onClick={toggleVoiceReplies}
+                  aria-pressed={voiceRepliesEnabled}
+                  aria-label={voiceRepliesEnabled ? "Voice replies on. Turn off spoken replies." : "Voice replies off. Turn on spoken replies."}
+                  title="Toggle spoken AI replies"
+                >
+                  {voiceRepliesEnabled ? "Voice: On" : "Voice: Off"}
+                </button>
+
+                {isSpeaking && (
+                  <button
+                    type="button"
+                    className="ai-voice-button"
+                    onClick={stopSpeaking}
+                    aria-label="Stop speaking"
+                  >
+                    Stop
+                  </button>
+                )}
+
+                <button
                   type="submit"
                   className="primary-button"
                   disabled={aiLoading || !aiInput.trim()}
@@ -1954,6 +2973,17 @@ function App() {
                   {aiLoading ? "Thinking..." : "Send"}
                 </button>
               </form>
+
+              <p className="ai-voice-status" role="status" aria-live="polite" aria-atomic="true">
+                {voiceError ||
+                  (isListening
+                    ? "Microphone is on. Listening for your order."
+                    : isSpeaking
+                      ? "Twiggy Genie is speaking."
+                      : isHandsFree
+                      ? "Hands-free mode is active. Waiting for your voice command."
+                      : `Microphone is off. Voice replies are ${voiceRepliesEnabled ? "on" : "off"}.`)}
+              </p>
 
               <p className="ai-disclaimer">
                 AI-generated recommendations may not always be accurate.
