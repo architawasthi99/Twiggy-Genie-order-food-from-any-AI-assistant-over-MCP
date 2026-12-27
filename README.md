@@ -21,6 +21,7 @@ Twiggy Genie is an AI-powered food discovery and ordering platform that allows u
 - Python
 - FastAPI
 - SQLAlchemy
+- Neon PostgreSQL (production)
 - SQLite (local development)
 - Pydantic
 - JWT authentication
@@ -102,6 +103,8 @@ Configure the required environment variables in `.env`:
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID |
 | `GEMINI_API_KEY` | Gemini API key |
 | `MCP_SERVER_URL` | MCP server URL |
+| `PUBLIC_BASE_URL` | Public backend base URL |
+| `FRONTEND_ORIGIN` | Allowed frontend origin for CORS |
 
 Use strong, private credentials in deployment. Never commit `.env` or private credential files. Replace the development JWT secret with a strong, randomly generated secret before deployment.
 
@@ -211,7 +214,7 @@ The project has been locally verified with:
 - **Backend:** 38 passing automated tests.
 - **Frontend:** Production build completed successfully.
 
-These are local verification results, not a claim of production deployment or external service availability.
+These are local verification results. The application is also deployed using Vercel, Render, and Neon PostgreSQL.
 
 ## Test Access
 
@@ -234,9 +237,9 @@ No personal passwords, API keys, or private test credentials are included in thi
 - Order placement follows an explicit preview and confirmation workflow.
 - Private credentials must never be committed to Git.
 
-## AI Usage Disclosure
+## AI Usage Log
 
-AI tools were used as development assistance during the project for:
+AI assistance was used during development for the following activities:
 
 - Debugging and troubleshooting.
 - Reviewing implementation approaches.
@@ -245,21 +248,42 @@ AI tools were used as development assistance during the project for:
 
 Gemini is also used as the application's runtime AI provider for natural-language food assistance.
 
-The application logic, integrations, testing, and final implementation are maintained and verified as part of the project.
+The developer reviewed, adapted, and tested the resulting implementation. AI assistance did not replace understanding or verification of the application code.
 
-## Development Roadmap
+### Runtime AI usage
 
-The project has progressed through its core foundation, restaurant and cart functionality, MCP integration, AI assistant, authentication, and ordering safety workflows.
+Gemini powers the application's natural-language food assistant. It interprets food requests and supports tool-based restaurant discovery, menu exploration, dietary filtering, cart operations, and order workflows. Order placement retains an explicit preview and confirmation step.
 
-Remaining work focuses on:
+## Feature Status
 
-- Production deployment and environment configuration.
-- Live frontend and backend verification.
-- MCP integration testing with a compatible AI client.
-- Final documentation and submission checks.
+| Feature | Status |
+|---|---|
+| React frontend | Implemented and deployed |
+| FastAPI backend | Implemented and deployed |
+| Email/password authentication | Implemented |
+| Google sign-in | Implemented; production login verified |
+| Firebase phone authentication | Integrated; verify with a test account |
+| Restaurant and menu discovery | Implemented |
+| Cart management | Implemented |
+| Gemini AI assistant | Integrated |
+| MCP server and 12 tools | Implemented |
+| Order preview and confirmation | Implemented |
+| Neon PostgreSQL production database | Configured and migrated |
+| Automated backend tests | 38 passing locally |
+| MCP external-client interoperability | Requires independent client verification |
+
+## Production Deployment
+
+- **Frontend:** https://twiggy-genie-order-food-from-any-ai-nu.vercel.app/
+- **Backend:** https://twiggy-genie-api-f9zp.onrender.com
+- **Health check:** https://twiggy-genie-api-f9zp.onrender.com/health
+- **API documentation:** https://twiggy-genie-api-f9zp.onrender.com/docs
+- **Database:** Neon PostgreSQL
+
+The backend health endpoint has returned `{"status":"ok"}` after deployment. Google sign-in and frontend-to-backend connectivity have also been verified.
 
 ## Project Status
 
-Twiggy Genie is implemented with a React frontend, FastAPI backend, database integration, AI-powered food assistance, authentication integrations, and MCP-based food-ordering tools.
+Twiggy Genie is deployed with a React frontend, FastAPI backend, Neon PostgreSQL database, Gemini-powered food assistant, authentication integrations, and MCP-based food-ordering tools.
 
-Local backend tests and frontend production build have passed. Production URLs and deployment-specific configuration will be documented after deployment.
+Some integrations, including Firebase phone OTP and external MCP-client interoperability, should be independently tested in the target evaluation environment.

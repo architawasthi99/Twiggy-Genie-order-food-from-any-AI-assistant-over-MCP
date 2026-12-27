@@ -27,7 +27,7 @@ flowchart TB
     AI --> GEMINI[Gemini API]
     AI --> MCPCLIENT[MCP Client]
 
-    ORM --> DB[(SQLite Database)]
+    ORM --> DB[(Neon PostgreSQL Production / SQLite Local)]
 
     CLIENT[External AI / MCP Client] -->|Streamable HTTP| MCP[FastMCP Server]
     MCP --> VERIFY[MCP Token Verification]
@@ -43,7 +43,7 @@ flowchart TB
 | Backend | FastAPI | REST APIs and application logic |
 | Validation | Pydantic | Request and response validation |
 | ORM | SQLAlchemy | Database access and relationships |
-| Database | SQLite by default | Persistent application data |
+| Database | Neon PostgreSQL in production; SQLite locally | Persistent application data |
 | Authentication | JWT | Authenticated API access |
 | Google Login | Google Auth | Server-side ID-token verification |
 | Phone Authentication | Firebase | Phone authentication integration |
@@ -182,20 +182,24 @@ Order placement follows the preview and explicit confirmation workflow.
 
 ## 7. MCP Tool Interface
 
-The MCP server exposes these tool names:
+The MCP server exposes these twelve tool names:
 
 1. `search_restaurants`
 2. `get_menu`
-3. `add_to_cart`
-4. `view_cart`
-5. `preview_order`
-6. `place_order`
-7. `track_order`
-8. `cancel_order`
+3. `search_dishes`
+4. `add_to_cart`
+5. `view_cart`
+6. `update_cart_item`
+7. `remove_from_cart`
+8. `preview_order`
+9. `place_order`
+10. `track_order`
+11. `get_order_history`
+12. `cancel_order`
 
-These tool names are part of the integration interface and should remain unchanged.
+These tool names are part of the integration interface. Keep them consistent across the server implementation, documentation, and compatible MCP clients.
 
-The tools provide restaurant discovery, menu access, cart operations, order preview, order placement, tracking, and cancellation.
+Order placement follows the preview and explicit confirmation workflow.
 
 ## 8. Security Considerations
 
@@ -215,9 +219,9 @@ The tools provide restaurant discovery, menu access, cart operations, order prev
 
 ## 9. Design Trade-offs
 
-### 9.1 SQLite
+### 9.1 PostgreSQL in Production and SQLite Locally
 
-SQLite provides a simple local development setup without requiring a separate database server. SQLAlchemy provides an abstraction that can support migration to a production database such as PostgreSQL.
+Neon PostgreSQL provides the hosted production database. SQLite remains available as a lightweight local development default. SQLAlchemy provides a common ORM layer across both database engines.
 
 ### 9.2 REST and MCP
 
@@ -235,9 +239,9 @@ Separating preview from confirmation prevents an AI assistant or client from sil
 
 Gemini provides conversational AI capabilities without requiring the application to host its own language model. AI functionality depends on valid external API configuration.
 
-### 9.6 Local Database
+### 9.6 Hosted Database
 
-SQLite simplifies development and evaluation. Production deployment requires appropriate database configuration, backups, and operational monitoring.
+Neon PostgreSQL is used for production persistence, while SQLite supports local development. Hosted database operation still requires secure credentials, backups, and operational monitoring.
 
 ### 9.7 Environment-Based Configuration
 
@@ -265,9 +269,19 @@ Use the committed `.env.example` files as templates. Never commit actual credent
 - Use HTTPS for frontend and backend communication.
 - Configure Google OAuth authorized origins.
 - Configure Firebase authentication for the production domain.
-- Use a production-ready database when required.
+- Use Neon PostgreSQL for production persistence; SQLite is the local development default.
 - Set a strong JWT secret.
 - Keep private credentials outside the repository.
 - Verify the deployed frontend, backend, REST APIs, and MCP endpoint independently.
 
-Production URLs and provider settings must be configured for the target hosting environment.
+### Deployed Services
+
+| Service | Production URL |
+|---|---|
+| Frontend | https://twiggy-genie-order-food-from-any-ai-nu.vercel.app/ |
+| Backend | https://twiggy-genie-api-f9zp.onrender.com |
+| Health check | https://twiggy-genie-api-f9zp.onrender.com/health |
+| API documentation | https://twiggy-genie-api-f9zp.onrender.com/docs |
+| Database | Neon PostgreSQL |
+
+The backend health endpoint was verified after deployment. Production authentication and provider settings must remain configured in their respective hosting dashboards.
