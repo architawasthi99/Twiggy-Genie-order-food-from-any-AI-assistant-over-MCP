@@ -9,6 +9,7 @@ from mcp.server.auth.settings import AuthSettings
 from sqlalchemy import or_, update
 
 from app.mcp_auth import TwiggyTokenVerifier
+from app.config import settings
 from app.database import SessionLocal
 from app.models.user import User
 from app.models.catalog import Restaurant, Dish
@@ -22,8 +23,8 @@ from app.models.order_confirmation import OrderConfirmation
 # --------------------------------------------------
 
 auth_settings = AuthSettings(
-    issuer_url="http://localhost:8000",
-    resource_server_url="http://localhost:8000/mcp",
+    issuer_url=settings.public_base_url.rstrip("/"),
+    resource_server_url=f"{settings.public_base_url.rstrip('/')}/mcp",
     required_scopes=["user"],
     validate_token_resource=False
 )

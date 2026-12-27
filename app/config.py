@@ -21,7 +21,11 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
 
     # MCP server configuration
+    public_base_url: str = "http://localhost:8000"
     mcp_server_url: str = "http://127.0.0.1:8000/mcp"
+
+    # Frontend configuration
+    frontend_origin: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env",
