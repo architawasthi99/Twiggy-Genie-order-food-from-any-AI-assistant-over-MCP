@@ -21,3 +21,10 @@ frontend/.env.*.local
 firebase-service-account.json
 *firebase-adminsdk*.json
 frontend/.env.local.backup
+
+# Additional submission security
+.env.*
+!.env.example
+frontend/.env.*
+!frontend/.env.example
+frontend/src/App.jsx.backup

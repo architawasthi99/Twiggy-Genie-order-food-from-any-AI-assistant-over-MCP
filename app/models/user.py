@@ -41,6 +41,13 @@ class User(Base):
         index=True
     )
 
+    google_uid: Mapped[str | None] = mapped_column(
+        String(128),
+        unique=True,
+        nullable=True,
+        index=True
+    )
+
     city: Mapped[str] = mapped_column(
         String(120),
         default=""

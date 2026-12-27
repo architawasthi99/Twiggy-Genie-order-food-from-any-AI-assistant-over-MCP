@@ -29,6 +29,29 @@ def migrate_database():
     else:
         print("Migration skipped: address column already exists.")
 
+    if "google_uid" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE users "
+                    "ADD COLUMN google_uid VARCHAR(128)"
+                )
+            )
+
+        print("Migration successful: google_uid column added.")
+    else:
+        print("Migration skipped: google_uid column already exists.")
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "ix_users_google_uid ON users (google_uid)"
+            )
+        )
+
+    print("Google UID unique index verified.")
+
 
 if __name__ == "__main__":
     migrate_database()

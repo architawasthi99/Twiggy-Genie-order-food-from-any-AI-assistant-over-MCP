@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     # Firebase phone authentication
     firebase_credentials_path: str | None = None
 
+    # Google authentication
+    google_client_id: str | None = None
+
     # Gemini AI configuration
     gemini_api_key: str | None = None
 

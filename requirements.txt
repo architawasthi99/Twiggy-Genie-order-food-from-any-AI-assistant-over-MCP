@@ -13,3 +13,6 @@ google-genai>=3.12,<4
 
 # Firebase phone authentication
 firebase-admin>=7.8,<8
+
+# Google OAuth token verification
+google-auth>=2.35,<3

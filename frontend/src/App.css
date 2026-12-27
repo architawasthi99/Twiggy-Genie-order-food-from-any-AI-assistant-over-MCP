@@ -965,6 +965,52 @@ button:disabled {
   box-shadow: 0 0 0 3px rgba(247, 233, 0, 0.15);
 }
 
+.address-autocomplete {
+  position: relative;
+  width: 100%;
+}
+
+.address-suggestions {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 100;
+  max-height: 220px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+}
+
+.address-suggestion {
+  display: block;
+  width: 100%;
+  padding: 12px 14px;
+  border: none;
+  border-bottom: 1px solid #eeeeee;
+  background: #ffffff;
+  color: #333333;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.address-suggestion:last-child {
+  border-bottom: none;
+}
+
+.address-suggestion:hover {
+  background: #fffde1;
+}
+
+.address-suggestion:focus-visible {
+  outline: 2px solid #d0c200;
+  outline-offset: -2px;
+}
+
 .address-help {
   margin-top: 7px;
   font-size: 10px;
@@ -2049,6 +2095,26 @@ button:disabled {
     padding: 9px 7px;
     font-size: 9px;
   }
+}
+
+/* GOOGLE LOGIN */
+.google-login-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin: 0 auto 18px;
+}
+
+.google-login-container > div {
+  max-width: 100%;
+}
+
+.google-login-hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 /* EMAIL AND PHONE LOGIN OPTIONS */

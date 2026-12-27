@@ -25,12 +25,11 @@ import {
 } from "./services/api";
 
 import {
-  firebaseAuth,
   setupRecaptcha,
   sendPhoneOtp,
 } from "./services/firebase";
 
-import { loginWithPhone } from "./services/api";
+import { loginWithPhone, loginWithGoogle } from "./services/api";
 
 import "./App.css";
 
@@ -123,6 +122,9 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const googleButtonRef = useRef(null);
+  const googleLoginHandlerRef = useRef(null);
 
   // PHONE OTP LOGIN
   const [loginMethod, setLoginMethod] = useState("email");
@@ -137,6 +139,10 @@ function App() {
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [profileLoading, setProfileLoading] = useState(false);
   const [addressSaving, setAddressSaving] = useState(false);
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [addressSuggestions, setAddressSuggestions] = useState([]);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [showAddressSuggestions, setShowAddressSuggestions] = useState(false);
 
   // PROFILE FORM
   const [profileForm, setProfileForm] = useState({
@@ -354,6 +360,155 @@ function App() {
     }
   };
 
+  // GOOGLE IDENTITY SERVICES
+  useEffect(() => {
+    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+
+    if (user || !clientId) return;
+
+    const scriptUrl = "https://accounts.google.com/gsi/client";
+
+    const renderGoogleButton = () => {
+      if (!window.google?.accounts?.id || !googleButtonRef.current) return;
+
+      googleButtonRef.current.innerHTML = "";
+
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: (response) => {
+          googleLoginHandlerRef.current?.(response);
+        },
+      });
+
+      window.google.accounts.id.renderButton(googleButtonRef.current, {
+        theme: "outline",
+        size: "large",
+        shape: "rectangular",
+        text: "continue_with",
+        width: 320,
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      renderGoogleButton();
+      return;
+    }
+
+    let script = document.querySelector(`script[src="${scriptUrl}"]`);
+
+    if (!script) {
+      script = document.createElement("script");
+      script.src = scriptUrl;
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+
+    script.addEventListener("load", renderGoogleButton);
+
+    return () => {
+      script.removeEventListener("load", renderGoogleButton);
+    };
+  }, [user]);
+
+  // ADDRESS AUTOCOMPLETE USING PHOTON
+  useEffect(() => {
+    const query = deliveryAddress.trim();
+
+    if (query.length < 3) { return; }
+
+    const controller = new AbortController();
+
+    const timer = setTimeout(async () => {
+      try {
+        setSuggestionsLoading(true);
+
+        const params = new URLSearchParams({
+          q: query,
+          limit: "10",
+          lang: "en",
+        });
+
+        const response = await fetch(
+          `https://photon.komoot.io/api/?${params}`,
+          { signal: controller.signal }
+        );
+
+        if (!response.ok) {
+          throw new Error("Address search failed.");
+        }
+
+        const data = await response.json();
+
+        const suggestions = (data.features || [])
+          .filter((feature) => {
+            const p = feature.properties || {};
+            const countryCode = (p.countrycode || "").toUpperCase();
+            const country = (p.country || "").toLowerCase();
+
+            return (
+              countryCode === "IN" ||
+              country === "india" ||
+              (!countryCode && !country)
+            );
+          })
+          .map((feature) => {
+            const p = feature.properties || {};
+
+            const parts = [
+              p.name,
+              p.housenumber,
+              p.building,
+              p.street,
+              p.neighbourhood,
+              p.neighborhood,
+              p.locality,
+              p.suburb,
+              p.residential,
+              p.district,
+              p.city || p.town || p.village || p.municipality,
+              p.state,
+              p.postcode,
+              p.country,
+            ];
+
+            return {
+              label: parts
+                .filter(Boolean)
+                .map((value) => String(value).trim())
+                .filter(Boolean)
+                .filter((value, index, values) =>
+                  values.findIndex(
+                    (item) => item.toLowerCase() === value.toLowerCase()
+                  ) === index
+                )
+                .join(", "),
+            };
+          })
+          .filter((item) => item.label)
+          .slice(0, 5);
+
+        setAddressSuggestions(suggestions);
+        setShowAddressSuggestions(suggestions.length > 0);
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          console.error("Address autocomplete error:", err);
+          setAddressSuggestions([]);
+          setShowAddressSuggestions(false);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setSuggestionsLoading(false);
+        }
+      }
+    }, 500);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [deliveryAddress]);
+
   // INITIAL DATA
   useEffect(() => {
     if (user) {
@@ -420,6 +575,34 @@ function App() {
       setLoginLoading(false);
     }
   };
+
+  // GOOGLE LOGIN
+  const handleGoogleLogin = async (credentialResponse) => {
+    const googleIdToken = credentialResponse?.credential;
+
+    if (!googleIdToken) {
+      setError("Google sign-in did not return a valid credential.");
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    setGoogleLoading(true);
+
+    try {
+      const data = await loginWithGoogle(googleIdToken);
+      setUser(data.user);
+      setPassword("");
+    } catch (err) {
+      setError(err.message || "Google login failed. Please try again.");
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    googleLoginHandlerRef.current = handleGoogleLogin;
+  }, [handleGoogleLogin]);
 
   // SEND PHONE LOGIN OTP
   const handleSendPhoneOtp = async (e) => {
@@ -1436,6 +1619,86 @@ function App() {
     }
   };
 
+  // DETECT CURRENT LOCATION
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      setError("Location is not supported by this browser.");
+      return;
+    }
+
+    setLocationLoading(true);
+    setError("");
+    setNotice("");
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        try {
+          const { latitude, longitude } = position.coords;
+
+          const params = new URLSearchParams({
+            format: "jsonv2",
+            lat: latitude,
+            lon: longitude,
+            addressdetails: "1",
+            "accept-language": "en",
+          });
+
+          const response = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?${params}`
+          );
+
+          if (!response.ok) {
+            throw new Error("Unable to find your address. Please try again.");
+          }
+
+          const data = await response.json();
+          const a = data.address || {};
+
+          const address = [
+            a.house_number,
+            a.building,
+            a.road,
+            a.neighbourhood || a.residential,
+            a.suburb || a.city_district,
+            a.city || a.town || a.village || a.municipality,
+            a.state,
+            a.postcode,
+            a.country,
+          ].filter(Boolean).filter((value, index, values) =>
+            values.indexOf(value) === index
+          ).join(", ");
+
+          if (!address) {
+            throw new Error("No readable address found. Please enter it manually.");
+          }
+
+          setDeliveryAddress(address);
+          setNotice("Location detected. Please verify your house number and delivery address.");
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setLocationLoading(false);
+        }
+      },
+      (err) => {
+        setLocationLoading(false);
+
+        if (err.code === 1) {
+          setError("Location permission denied. Please allow location access in your browser.");
+        } else if (err.code === 2) {
+          setError("Your current location is unavailable. Please try again.");
+        } else {
+          setError("Location request timed out. Please try again.");
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 60000,
+      }
+    );
+  };
+
   // SAVE DELIVERY ADDRESS
   const handleSaveAddress = async () => {
     const address = deliveryAddress.trim();
@@ -1685,6 +1948,16 @@ function App() {
           <p className="login-tagline">
             Good food. Great mood. Delivered.
           </p>
+
+          <div className="google-login-container">
+            <div ref={googleButtonRef}></div>
+
+            {!import.meta.env.VITE_GOOGLE_CLIENT_ID && (
+              <p className="google-login-hint">
+                Google sign-in will be available after configuration.
+              </p>
+            )}
+          </div>
 
           <div className="login-method-tabs">
             <button
@@ -2357,16 +2630,69 @@ function App() {
                       Complete delivery address
                     </label>
 
+                    <button
+                      type="button"
+                      className="save-address-button"
+                      onClick={handleUseCurrentLocation}
+                      disabled={
+                        locationLoading ||
+                        profileLoading ||
+                        addressSaving ||
+                        placingOrder
+                      }
+                    >
+                      {locationLoading
+                        ? "Detecting your location..."
+                        : "Use Current Location"}
+                    </button>
+
                     {profileLoading ? (
                       <p>Loading your profile...</p>
                     ) : (
-                      <textarea
-                        id="delivery-address"
-                        rows="4"
-                        value={deliveryAddress}
-                        onChange={(e) => setDeliveryAddress(e.target.value)}
-                        placeholder="Enter house number, street, locality, landmark and city..."
-                      />
+                      <div className="address-autocomplete">
+                        <textarea
+                          id="delivery-address"
+                          rows="4"
+                          value={deliveryAddress}
+                          onChange={(e) => {
+                          const value = e.target.value;
+                          setDeliveryAddress(value);
+
+                          if (value.trim().length < 3) {
+                            setAddressSuggestions([]);
+                            setShowAddressSuggestions(false);
+                            setSuggestionsLoading(false);
+                          } else {
+                            setShowAddressSuggestions(true);
+                          }
+                        }}
+                          onFocus={() => setShowAddressSuggestions(true)}
+                          placeholder="Enter house number, street, locality, landmark and city..."
+                        />
+
+                        {suggestionsLoading && (
+                          <p className="address-help">Searching addresses...</p>
+                        )}
+
+                        {showAddressSuggestions && addressSuggestions.length > 0 && (
+                          <div className="address-suggestions">
+                            {addressSuggestions.map((suggestion, index) => (
+                              <button
+                                key={`${suggestion.label}-${index}`}
+                                type="button"
+                                className="address-suggestion"
+                                onClick={() => {
+                                  setDeliveryAddress(suggestion.label);
+                                  setAddressSuggestions([]);
+                                  setShowAddressSuggestions(false);
+                                }}
+                              >
+                                {suggestion.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
 
                     <p className="address-help">

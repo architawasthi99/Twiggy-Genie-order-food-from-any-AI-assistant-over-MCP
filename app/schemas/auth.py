@@ -56,6 +56,11 @@ class FirebaseLogin(BaseModel):
     id_token: str = Field(min_length=1)
 
 
+
+class GoogleLogin(BaseModel):
+    id_token: str = Field(min_length=1)
+
+
 class UserProfileUpdate(BaseModel):
     city: str | None = Field(default=None, min_length=1, max_length=120)
     address: str | None = Field(default=None, min_length=1, max_length=500)

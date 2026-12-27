@@ -12,6 +12,7 @@ from app.schemas.auth import (
     UserRegister,
     UserLogin,
     FirebaseLogin,
+    GoogleLogin,
     UserProfileUpdate,
     UserResponse,
     AuthResponse,
@@ -19,6 +20,7 @@ from app.schemas.auth import (
 from app.services.security import hash_password, verify_password
 from app.services.tokens import create_access_token, decode_access_token
 from app.services.firebase_auth import verify_firebase_id_token
+from app.services.google_auth import verify_google_id_token
 
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
@@ -131,6 +133,79 @@ def login_user(
     )
 
 
+
+
+
+
+@router.post("/google", response_model=AuthResponse)
+def google_login(
+    payload: GoogleLogin,
+    db: Session = Depends(get_db)
+):
+    try:
+        claims = verify_google_id_token(payload.id_token)
+    except RuntimeError:
+        raise HTTPException(
+            status_code=503,
+            detail="Google authentication is not configured on the server."
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=401,
+            detail="Google verification failed. Please try again."
+        )
+
+    google_uid = claims.get("sub")
+    email = claims.get("email", "").strip().lower()
+
+    if not google_uid or not email:
+        raise HTTPException(
+            status_code=401,
+            detail="A verified Google account is required."
+        )
+
+    user = db.scalar(
+        select(User).where(User.google_uid == google_uid)
+    )
+
+    if user is None:
+        user = db.scalar(
+            select(User).where(User.email == email)
+        )
+
+        if user is not None:
+            if user.google_uid not in (None, google_uid):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This email is linked to another Google account."
+                )
+
+            user.google_uid = google_uid
+
+        else:
+            user = User(
+                email=email,
+                google_uid=google_uid
+            )
+            db.add(user)
+
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This Google account is already linked to another user."
+        )
+
+    token = create_access_token(user.id)
+
+    return AuthResponse(
+        message="Google login successful",
+        user=user,
+        access_token=token
+    )
 
 
 @router.post("/firebase", response_model=AuthResponse)

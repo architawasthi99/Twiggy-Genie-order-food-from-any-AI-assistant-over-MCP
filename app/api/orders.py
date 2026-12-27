@@ -35,8 +35,14 @@ router = APIRouter(
 
 def validate_dish_for_user(dish: Dish, user: User):
 
-    user_diet = (user.diet or "").strip().lower()
-    dish_type = (dish.veg_type or "").strip().lower()
+    user_diet = str(user.diet or "").strip().lower()
+    dish_type = str(dish.veg_type or "").strip().lower()
+
+    if user_diet not in ["veg", "jain", "eggetarian", "nonveg"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid dietary preference in user profile."
+        )
 
     if user_diet == "veg" and dish_type != "veg":
         raise HTTPException(
@@ -44,27 +50,38 @@ def validate_dish_for_user(dish: Dish, user: User):
             detail=f"{dish.name} is not suitable for a vegetarian diet."
         )
 
-    if user_diet == "jain" and not dish.jain_friendly:
+    if user_diet == "jain" and (
+        dish_type != "veg" or not bool(dish.jain_friendly)
+    ):
         raise HTTPException(
             status_code=400,
             detail=f"{dish.name} is not Jain-friendly."
         )
 
-    if user_diet == "eggetarian" and dish_type == "nonveg":
+    if user_diet == "eggetarian" and dish_type not in ["veg", "egg"]:
         raise HTTPException(
             status_code=400,
             detail=f"{dish.name} is not suitable for an eggetarian diet."
         )
 
-    user_allergens = {
-        str(a).strip().lower()
-        for a in (user.allergens or [])
-    }
+    def normalize_allergens(allergens):
+        aliases = {
+            "milk": {"milk", "dairy"},
+            "dairy": {"milk", "dairy"}
+        }
 
-    dish_allergens = {
-        str(a).strip().lower()
-        for a in (dish.allergens or [])
-    }
+        normalized = set()
+
+        for allergen in allergens or []:
+            allergen = str(allergen).strip().lower()
+
+            if allergen:
+                normalized.update(aliases.get(allergen, {allergen}))
+
+        return normalized
+
+    user_allergens = normalize_allergens(user.allergens)
+    dish_allergens = normalize_allergens(dish.allergens)
 
     if user_allergens.intersection(dish_allergens):
         raise HTTPException(

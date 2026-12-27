@@ -69,6 +69,18 @@ export const loginWithPhone = async (firebaseIdToken) => {
   return data;
 };
 
+export const loginWithGoogle = async (googleIdToken) => {
+  const data = await apiRequest("/api/auth/google", {
+    method: "POST",
+    body: JSON.stringify({ id_token: googleIdToken }),
+  });
+
+  localStorage.setItem("access_token", data.access_token);
+  localStorage.setItem("user", JSON.stringify(data.user));
+
+  return data;
+};
+
 export const getStoredUser = () => {
   try {
     const user = localStorage.getItem("user");

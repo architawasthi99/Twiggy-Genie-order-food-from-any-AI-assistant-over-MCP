@@ -107,58 +107,64 @@ def validate_dish_for_user(
     dish: Dish,
     current_user: User
 ):
+    diet = str(current_user.diet or "").strip().lower()
+    veg_type = str(dish.veg_type or "").strip().lower()
 
-    diet = (current_user.diet or "").strip().lower()
-    veg_type = (dish.veg_type or "").strip().lower()
+    if diet not in ["veg", "jain", "eggetarian", "nonveg"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid dietary preference in user profile."
+        )
 
-    # Vegetarian restriction
     if diet == "veg" and veg_type != "veg":
         raise HTTPException(
             status_code=400,
             detail="This dish does not match your vegetarian preference"
         )
 
-    # Jain restriction
-    if diet == "jain" and not dish.jain_friendly:
+    if diet == "jain" and (
+        veg_type != "veg" or not bool(dish.jain_friendly)
+    ):
         raise HTTPException(
             status_code=400,
             detail="This dish is not Jain-friendly"
         )
 
-    # Eggetarian restriction
-    if diet == "eggetarian" and veg_type == "nonveg":
+    if diet == "eggetarian" and veg_type not in ["veg", "egg"]:
         raise HTTPException(
             status_code=400,
             detail="Non-vegetarian dishes are not allowed"
         )
 
-    # Allergen restriction
-    user_allergens = {
-        str(item).strip().lower()
-        for item in (current_user.allergens or [])
-    }
+    def normalize_allergens(allergens):
+        aliases = {
+            "milk": {"milk", "dairy"},
+            "dairy": {"milk", "dairy"}
+        }
 
-    dish_allergens = {
-        str(item).strip().lower()
-        for item in (dish.allergens or [])
-    }
+        normalized = set()
 
-    conflicting_allergens = (
-        user_allergens.intersection(dish_allergens)
-    )
+        for item in allergens or []:
+            item = str(item).strip().lower()
+
+            if item:
+                normalized.update(aliases.get(item, {item}))
+
+        return normalized
+
+    user_allergens = normalize_allergens(current_user.allergens)
+    dish_allergens = normalize_allergens(dish.allergens)
+
+    conflicting_allergens = user_allergens.intersection(dish_allergens)
 
     if conflicting_allergens:
         raise HTTPException(
             status_code=400,
             detail={
                 "message": "Dish contains allergens from your profile",
-                "conflicting_allergens": sorted(
-                    conflicting_allergens
-                )
+                "conflicting_allergens": sorted(conflicting_allergens)
             }
         )
-
-
 # --------------------------------------------------
 # HELPER: GET USER CART
 # --------------------------------------------------

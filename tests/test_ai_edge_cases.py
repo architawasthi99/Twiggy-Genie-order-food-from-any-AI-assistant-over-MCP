@@ -136,3 +136,46 @@ def test_ai_executes_allowed_tool_through_mcp():
         )
 
     asyncio.run(run_test())
+
+
+
+def test_ai_rejects_empty_message():
+    import asyncio
+    import pytest
+
+    with pytest.raises(ValueError, match="Message cannot be empty"):
+        asyncio.run(
+            ai_service.generate_agent_response(
+                message="",
+                history=[],
+                token="test-token"
+            )
+        )
+
+
+def test_ai_rejects_whitespace_only_message():
+    import asyncio
+    import pytest
+
+    with pytest.raises(ValueError, match="Message cannot be empty"):
+        asyncio.run(
+            ai_service.generate_agent_response(
+                message="   ",
+                history=[],
+                token="test-token"
+            )
+        )
+
+
+def test_ai_rejects_missing_authentication_token():
+    import asyncio
+    import pytest
+
+    with pytest.raises(ValueError, match="Authentication token is required"):
+        asyncio.run(
+            ai_service.generate_agent_response(
+                message="Find me vegetarian food",
+                history=[],
+                token=""
+            )
+        )
