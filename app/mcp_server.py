@@ -5,6 +5,7 @@ import secrets
 from mcp.server.fastmcp import FastMCP
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
+from mcp.server.transport_security import TransportSecuritySettings
 
 from sqlalchemy import or_, update
 
@@ -21,6 +22,21 @@ from app.models.order_confirmation import OrderConfirmation
 # --------------------------------------------------
 # MCP AUTHENTICATION SETTINGS
 # --------------------------------------------------
+
+transport_security = TransportSecuritySettings(
+    enable_dns_rebinding_protection=True,
+    allowed_hosts=[
+        "twiggy-genie-api-f9zp.onrender.com",
+        "localhost:*",
+        "127.0.0.1:*"
+    ],
+    allowed_origins=[
+        "https://twiggy-genie-order-food-from-any-ai-nu.vercel.app",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ]
+)
+
 
 auth_settings = AuthSettings(
     issuer_url=settings.public_base_url.rstrip("/"),
@@ -49,6 +65,7 @@ mcp = FastMCP(
     ),
     auth=auth_settings,
     token_verifier=TwiggyTokenVerifier(),
+    transport_security=transport_security,
     streamable_http_path="/mcp",
     stateless_http=True,
     json_response=True
