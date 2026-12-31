@@ -956,7 +956,6 @@ def remove_from_cart(dish_id: int) -> dict:
         ).count()
 
         if remaining_items == 0:
-            db.delete(cart)
             db.commit()
 
             return {

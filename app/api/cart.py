@@ -334,10 +334,6 @@ def view_cart(
     ).count()
 
     if item_count == 0:
-
-        db.delete(cart)
-        db.commit()
-
         return build_empty_cart_response(current_user.id)
 
     return build_cart_response(db, cart)
