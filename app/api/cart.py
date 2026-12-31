@@ -237,7 +237,8 @@ def add_to_cart(
         current_user.id
     )
 
-    # Remove stale empty cart
+    # Reuse an existing empty cart instead of deleting it.
+    # Order confirmations may still reference this cart.
     if cart:
 
         existing_items_count = db.query(CartItem).filter(
@@ -245,11 +246,7 @@ def add_to_cart(
         ).count()
 
         if existing_items_count == 0:
-
-            db.delete(cart)
-            db.flush()
-
-            cart = None
+            cart.restaurant_id = dish.restaurant_id
 
     # Prevent mixing restaurants only if cart has items
     if cart and cart.restaurant_id != dish.restaurant_id:
@@ -440,10 +437,8 @@ def remove_cart_item(
         CartItem.cart_id == cart.id
     ).count()
 
-    # Delete cart when its last item is removed
+    # Keep the cart row because order_confirmations may reference it.
     if remaining_items == 0:
-
-        db.delete(cart)
         db.commit()
 
         return {
@@ -480,7 +475,7 @@ def clear_cart(
         CartItem.cart_id == cart.id
     ).delete(synchronize_session=False)
 
-    db.delete(cart)
+    # Preserve cart row for existing order confirmations.
     db.commit()
 
     return {
