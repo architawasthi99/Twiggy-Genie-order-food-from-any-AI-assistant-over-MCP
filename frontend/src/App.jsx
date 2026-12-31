@@ -22,6 +22,7 @@ import {
   trackOrder,
   cancelOrder,
   chatWithAI,
+  searchAddressSuggestions,
 } from "./services/api";
 
 import {
@@ -425,22 +426,7 @@ function App() {
       try {
         setSuggestionsLoading(true);
 
-        const params = new URLSearchParams({
-          q: query,
-          limit: "10",
-          lang: "en",
-        });
-
-        const response = await fetch(
-          `https://photon.komoot.io/api/?${params}`,
-          { signal: controller.signal }
-        );
-
-        if (!response.ok) {
-          throw new Error("Address search failed.");
-        }
-
-        const data = await response.json();
+        const data = await searchAddressSuggestions(query, controller.signal);
 
         const suggestions = (data.features || [])
           .filter((feature) => {

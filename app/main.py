@@ -1,7 +1,9 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+import httpx
+
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
@@ -85,6 +87,44 @@ app.include_router(cart_router)
 app.include_router(orders_router)
 app.include_router(ai_router)
 
+
+
+
+# --------------------------------------------------
+# Address Geocoding Proxy
+# --------------------------------------------------
+
+@app.get("/api/geocode", tags=["Geocoding"])
+async def geocode_address(
+    q: str = Query(..., min_length=3, max_length=200)
+):
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(
+                "https://photon.komoot.io/api/",
+                params={
+                    "q": q.strip(),
+                    "limit": 10,
+                    "lang": "en",
+                    "countrycode": "in"
+                },
+                headers={
+                    "User-Agent": "TwiggyGenie/1.0"
+                }
+            )
+            response.raise_for_status()
+            return response.json()
+
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="Address search timed out."
+        )
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="Address search service is temporarily unavailable."
+        )
 
 # --------------------------------------------------
 # Health Check
