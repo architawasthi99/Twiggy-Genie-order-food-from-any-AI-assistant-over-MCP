@@ -1,4 +1,4 @@
-
+﻿
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 
 // --------------------------------------------------
@@ -57,6 +57,17 @@ export const loginUser = async (email, password) => {
   return data;
 };
 
+export const registerUser = async (userData) => {
+  const data = await apiRequest("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify(userData),
+  });
+
+  localStorage.setItem("access_token", data.access_token);
+  localStorage.setItem("user", JSON.stringify(data.user));
+
+  return data;
+};
 export const loginWithPhone = async (firebaseIdToken) => {
   const data = await apiRequest("/api/auth/firebase", {
     method: "POST",
@@ -241,3 +252,4 @@ export const chatWithAI = (message, history = []) => {
     }),
   });
 };
+

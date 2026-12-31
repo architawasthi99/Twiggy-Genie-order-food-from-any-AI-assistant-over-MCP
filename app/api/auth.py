@@ -1,4 +1,4 @@
-
+﻿
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
@@ -76,6 +76,7 @@ def register_user(
         )
 
     user = User(
+        full_name=payload.full_name,
         email=payload.email,
         password_hash=hash_password(payload.password),
         city=payload.city,
@@ -313,3 +314,4 @@ def update_profile(
     db.refresh(current_user)
 
     return current_user
+

@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 
 import {
   loginUser,
+  registerUser,
   logoutUser,
   getStoredUser,
   getRestaurants,
@@ -20,7 +21,6 @@ import {
   getOrders,
   trackOrder,
   cancelOrder,
-  simulateOrderStatus,
   chatWithAI,
 } from "./services/api";
 
@@ -75,8 +75,8 @@ const getCuisineIcon = (cuisine = "") => {
   if (value.includes("pizza") || value.includes("italian")) return "🍕";
   if (value.includes("burger") || value.includes("american")) return "🍔";
   if (value.includes("indian")) return "🍛";
-  if (value.includes("chinese") || value.includes("asian")) return "🍜";
-  if (value.includes("seafood")) return "🐟";
+  if (value.includes("chinese") || value.includes("asian")) return "🥡";
+  if (value.includes("seafood")) return "🦐";
   if (value.includes("dessert") || value.includes("bakery")) return "🍰";
   if (value.includes("healthy") || value.includes("salad")) return "🥗";
 
@@ -114,13 +114,16 @@ const getCuisineImage = (cuisine = "") => {
 };
 
 const formatPrice = (amount) =>
-  `₹${Number(amount || 0).toFixed(2)}`;
+  `\u20B9${Number(amount || 0).toFixed(2)}`;
 
 function App() {
   // AUTHENTICATION
   const [user, setUser] = useState(() => getStoredUser());
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [registerFullName, setRegisterFullName] = useState("");
+  const [registerCity, setRegisterCity] = useState("");
+  const [authMode, setAuthMode] = useState("login");
   const [loginLoading, setLoginLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const googleButtonRef = useRef(null);
@@ -178,7 +181,6 @@ function App() {
   const [lastOrder, setLastOrder] = useState(null);
   const [trackingInfo, setTrackingInfo] = useState(null);
   const [trackingOrderId, setTrackingOrderId] = useState(null);
-  const [simulatingOrderId, setSimulatingOrderId] = useState(null);
 
   // INTERFACE
   const [activeTab, setActiveTab] = useState("restaurants");
@@ -518,6 +520,36 @@ function App() {
     }
   }, [user?.id]);
 
+  // AUTOMATIC ORDER STATUS REFRESH
+  useEffect(() => {
+    if (!user || activeTab !== "orders") return;
+
+    let cancelled = false;
+
+    const refreshOrders = async () => {
+      try {
+        const data = await getOrders();
+
+        if (!cancelled) {
+          setOrders(data.orders || []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Automatic order refresh failed:", err);
+        }
+      }
+    };
+
+    refreshOrders();
+
+    const intervalId = setInterval(refreshOrders, 10000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [user?.id, activeTab]);
+
   // ESCAPE KEY STOPS VOICE OUTPUT
   useEffect(() => {
     const handleSpeechShortcut = (event) => {
@@ -576,6 +608,31 @@ function App() {
     }
   };
 
+  // EMAIL/PASSWORD REGISTRATION
+  const handleRegister = async (e) => {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+    setLoginLoading(true);
+
+    try {
+      const data = await registerUser({
+        full_name: registerFullName.trim(),
+        email: email.trim(),
+        password,
+        city: registerCity.trim(),
+      });
+
+      setUser(data.user);
+      setRegisterFullName("");
+      setPassword("");
+      setRegisterCity("");
+    } catch (err) {
+      setError(err.message || "Registration failed. Please try again.");
+    } finally {
+      setLoginLoading(false);
+    }
+  };
   // GOOGLE LOGIN
   const handleGoogleLogin = async (credentialResponse) => {
     const googleIdToken = credentialResponse?.credential;
@@ -1480,7 +1537,6 @@ function App() {
     setLastOrder(null);
     setTrackingInfo(null);
     setTrackingOrderId(null);
-    setSimulatingOrderId(null);
     setAiMessages([]);
     setAiInput("");
     setAiLoading(false);
@@ -1847,31 +1903,6 @@ function App() {
     }
   };
 
-  // SIMULATE ORDER STATUS
-  const handleSimulateOrderStatus = async (orderId) => {
-    if (simulatingOrderId !== null) return;
-
-    setSimulatingOrderId(orderId);
-    setError("");
-    setNotice("");
-    setTrackingInfo(null);
-
-    try {
-      await simulateOrderStatus(orderId);
-
-      const history = await getOrders();
-      setOrders(history.orders || []);
-
-      const tracking = await trackOrder(orderId);
-      setTrackingInfo(tracking);
-
-      setNotice(`Order #${orderId} status updated successfully.`);
-    } catch (err) {
-      setError(err.message || "Unable to update order status.");
-    } finally {
-      setSimulatingOrderId(null);
-    }
-  };
 
   // CANCEL ORDER
   const handleCancelOrder = async (orderId) => {
@@ -1986,7 +2017,7 @@ function App() {
           </div>
 
           {loginMethod === "email" ? (
-            <form onSubmit={handleLogin}>
+            <form onSubmit={authMode === "register" ? handleRegister : handleLogin}>
               <label>Email Address</label>
 
               <input
@@ -2001,11 +2032,43 @@ function App() {
 
               <input
                 type="password"
-                placeholder="Enter your password"
+                placeholder="Enter your password (minimum 8 characters)"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                minLength={8}
                 required
               />
+
+              {authMode === "register" && (
+                <>
+                              <label>Full Name</label>
+            <input
+              type="text"
+              placeholder="Enter your full name"
+              value={registerFullName}
+              onChange={(e) => setRegisterFullName(e.target.value)}
+              minLength={2}
+              maxLength={120}
+              autoComplete="name"
+              required
+            />
+
+            <label>City</label>
+                  <select
+                    value={registerCity}
+                    onChange={(e) => setRegisterCity(e.target.value)}
+                    required
+                  >
+                    <option value="">Select your city</option>
+                    <option value="Bengaluru">Bengaluru</option>
+                    <option value="Chennai">Chennai</option>
+                    <option value="Delhi">Delhi</option>
+                    <option value="Hyderabad">Hyderabad</option>
+                    <option value="Mumbai">Mumbai</option>
+                    <option value="Pune">Pune</option>
+                  </select>
+                </>
+              )}
 
               {error && (
                 <div className="error-message">{error}</div>
@@ -2016,7 +2079,22 @@ function App() {
                 className="primary-button login-submit"
                 disabled={loginLoading}
               >
-                {loginLoading ? "Logging in..." : "Login"}
+{loginLoading ? (authMode === "register" ? "Creating account..." : "Logging in...") : (authMode === "register" ? "Create Account" : "Login")}
+              </button>
+
+              <button
+                type="button"
+                className="login-back-button"
+                onClick={() => {
+                  setAuthMode(authMode === "login" ? "register" : "login");
+                  setPassword("");
+                  setError("");
+                  setNotice("");
+                }}
+              >
+                {authMode === "login"
+                  ? "New here? Create an account"
+                  : "Already have an account? Login"}
               </button>
             </form>
           ) : (
@@ -2187,7 +2265,7 @@ function App() {
               <p>Discover your next favourite meal.</p>
 
               <div className="hero-search">
-                <span>⌕</span>
+                <span>🔍</span>
 
                 <input
                   type="text"
@@ -2217,7 +2295,7 @@ function App() {
           <div>
             <span className="eyebrow">YOUR FOOD, YOUR WAY</span>
             <h1>
-              Hello, {user.email?.split("@")[0]}!
+              Hello, {user.full_name || user.email?.split("@")[0]}!
             </h1>
             <p>What would you like to eat today?</p>
           </div>
@@ -2225,7 +2303,7 @@ function App() {
           <div className="budget-card">
             <span>Your food budget</span>
             <strong>
-              ₹{profile?.default_budget ?? user.default_budget ?? 0}
+              {"\u20B9"}{profile?.default_budget ?? user.default_budget ?? 0}
             </strong>
             <small>
               {profile?.diet || user.diet || "Diet preference not set"}
@@ -2459,7 +2537,7 @@ function App() {
                 <h2>{selectedRestaurant.name}</h2>
 
                 <p>
-                  {selectedRestaurant.cuisine} · {selectedRestaurant.city}
+                  {selectedRestaurant.cuisine} Â· {selectedRestaurant.city}
                 </p>
               </div>
 
@@ -2835,7 +2913,7 @@ function App() {
                     <button
                       type="button"
                       className="primary-button checkout-button"
-                      onClick={handlePlaceOrder}
+                      onClick={() => handlePlaceOrder()}
                       disabled={
                         placingOrder ||
                         actionLoading ||
@@ -3006,41 +3084,18 @@ function App() {
                       <button
                         className="order-action-button"
                         onClick={() => handleTrackOrder(order.id)}
-                        disabled={
-                          trackingOrderId === order.id ||
-                          simulatingOrderId !== null
-                        }
+                        disabled={trackingOrderId === order.id}
                       >
                         {trackingOrderId === order.id
                           ? "Checking..."
                           : "Track Order"}
                       </button>
 
-                      {[
-                        "PLACED",
-                        "ACCEPTED",
-                        "PREPARING",
-                        "OUT_FOR_DELIVERY",
-                      ].includes(order.status) && (
-                        <button
-                          className="order-action-button"
-                          onClick={() =>
-                            handleSimulateOrderStatus(order.id)
-                          }
-                          disabled={simulatingOrderId !== null}
-                        >
-                          {simulatingOrderId === order.id
-                            ? "Updating..."
-                            : "Simulate Next Status"}
-                        </button>
-                      )}
-
                       {(order.status === "PLACED" ||
                         order.status === "ACCEPTED") && (
                         <button
                           className="order-cancel-button"
                           onClick={() => handleCancelOrder(order.id)}
-                          disabled={simulatingOrderId !== null}
                         >
                           Cancel Order
                         </button>
@@ -3495,3 +3550,11 @@ function App() {
 }
 
 export default App;
+
+
+
+
+
+
+
+

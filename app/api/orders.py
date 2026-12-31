@@ -153,6 +153,48 @@ def get_user_order(db: Session, order_id: int, user_id: int):
 
 
 # --------------------------------------------------
+# Helper: Automatically progress order status
+# --------------------------------------------------
+
+def update_order_status_automatically(db: Session, order: Order):
+    if order.status in ["CANCELLED", "DELIVERED"]:
+        return order
+
+    if not order.created_at:
+        return order
+
+    created_at = order.created_at
+
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+
+    elapsed_minutes = (
+        datetime.now(timezone.utc) - created_at
+    ).total_seconds() / 60
+
+    if elapsed_minutes >= 18:
+        new_status = "DELIVERED"
+    elif elapsed_minutes >= 8:
+        new_status = "OUT_FOR_DELIVERY"
+    elif elapsed_minutes >= 3:
+        new_status = "PREPARING"
+    elif elapsed_minutes >= 1:
+        new_status = "ACCEPTED"
+    else:
+        new_status = "PLACED"
+
+    if order.status != new_status:
+        order.status = new_status
+        order.estimated_delivery_minutes = max(
+            0, 18 - int(elapsed_minutes)
+        )
+        db.commit()
+        db.refresh(order)
+
+    return order
+
+
+# --------------------------------------------------
 # 1. Secure Order Preview
 # --------------------------------------------------
 
@@ -464,6 +506,9 @@ def get_order_history(
         .all()
     )
 
+    for order in orders:
+        update_order_status_automatically(db, order)
+
     return OrderListResponse(
         total=total,
         orders=[
@@ -491,6 +536,8 @@ def get_order_details(
         db, order_id, current_user.id
     )
 
+    update_order_status_automatically(db, order)
+
     return build_order_response(db, order)
 
 
@@ -511,6 +558,8 @@ def track_order(
     order = get_user_order(
         db, order_id, current_user.id
     )
+
+    update_order_status_automatically(db, order)
 
     messages = {
         "PLACED": "Your order has been placed and is waiting for restaurant acceptance.",

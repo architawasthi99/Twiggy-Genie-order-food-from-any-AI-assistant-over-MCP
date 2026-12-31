@@ -1,4 +1,4 @@
-
+﻿
 from datetime import datetime, timezone
 
 from sqlalchemy import DateTime, Float, JSON, String
@@ -13,6 +13,11 @@ class User(Base):
     id: Mapped[int] = mapped_column(
         primary_key=True,
         index=True
+    )
+
+    full_name: Mapped[str | None] = mapped_column(
+        String(120),
+        nullable=True
     )
 
     email: Mapped[str | None] = mapped_column(
@@ -77,3 +82,5 @@ class User(Base):
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
     )
+
+
